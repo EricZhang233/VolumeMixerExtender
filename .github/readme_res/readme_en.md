@@ -46,8 +46,8 @@
 *   🔀 **Per-app output redirection**: send a single app to a specific output device — "game to the headset, player to the speakers"; a redirected app always shows where its audio goes.
 *   🧹 **One-click clear**: the left footer slot returns all apps to the default device and clears saved application volume preferences, restoring them to 100%; endpoint volume stays unchanged.
 *   🪟 **Independent manager**: the footer gear opens a WPF manager; custom and system pages remain switchable, and the manager exits when closed.
-*   🚀 **Extract and run**: `vmex.exe` stays resident without a console, hooks in automatically and runs as a single instance — no window and no tray icon.
-*   🔄 **Silent updates**: the host checks GitHub for stable releases every 12 hours, downloads and verifies the complete package, stops integration, replaces files and resumes automatically, rolling back on failure without dialogs and preserving user settings.
+*   🚀 **Background host**. `vmex.exe` runs as a single instance and integrates with the shell.
+*   🔄 **Silent updates**. The host checks GitHub for stable releases every 12 hours and verifies the downloaded Setup. After the host stops, ESI upgrades the registered installation and retains user settings.
 
 ---
 
@@ -62,15 +62,17 @@
 | Operating system | Windows 11 26H2 (Build 26300) or later, x64 |
 | Runtime dependencies | No extra runtime for the host; the WPF manager uses Windows 11’s built-in .NET Framework 4.8 without bundling a runtime |
 | Administrator rights | Not needed for normal operation; recording-driver installation and removal elevate separately |
-| Installation | Not required — extract the archive and run |
+| Installation | Run Setup for the current Windows user |
 
 ### Three steps
 
-1. **Download**: grab the latest archive from [Releases](https://github.com/EricZhang233/VolumeMixerExtender/releases) and extract it anywhere (paths with spaces or non-ASCII characters are fine).
-2. **Run**: double-click `vmex.exe`. It has no console window; it stays resident in the background and hooks into the system shell automatically. To have it ready right after sign-in, click the footer gear and turn on **Manager → Start with Windows**; you can also run `vmex_manager.exe` directly.
+1. Download and run `VolumeMixerExtender_Setup_<version>.exe`. Setup selects **Start with Windows** by default. [Releases](https://github.com/EricZhang233/VolumeMixerExtender/releases)
+2. Open the VolumeMixerExtender manager and start the background host. You can change **Start with Windows** in the manager at any time.
 3. **Use it**: press `Win+A` to open Quick Settings and pick the audio output entry — what you see is the custom page.
 
 > 💡 The manager provides running status, preferences, driver management and software updates in one place.
+
+If you are switching from the old archive, turn off startup and stop the background host in the old manager first. Stop the host before a manual upgrade or uninstall from Windows Installed apps.
 
 ---
 
@@ -134,10 +136,10 @@ Click the footer gear or run `vmex_manager.exe` to open the WPF manager. The set
 | **Recording-mode driver** | Shows VB-CABLE status and lets you install or remove the driver. Recording mode exits before either operation |
 | **About** | Title-bar icon opens version, developer and third-party source, licensing and support information |
 | **Open log folder** | Opens this program's log folder for troubleshooting |
-| **Software update** | Checks stable releases; when an update is found, opens its Release page and brings the manager to the foreground once, changing the button to Download update. Clicking again downloads and verifies the package, then closes the manager, stops integration, replaces files and restarts the host and manager |
+| **Software update** | Checks stable releases. Download update verifies Setup, closes the manager and stops the host before ESI upgrades the installed copy. The host and manager reopen if they were running before the update |
 | **Uninstall and clean up** | After a standard confirmation dialog, stops integration and clears auto-start, configuration, logs, cache, all application redirections and volume preferences; keeps program files and leaves the window open with details if a step fails |
 
-Logs are stored in `%TEMP%\eric\VolumeMixerExtender\log` and use fixed English diagnostic text independently of UI translations. Entries include UTC time, level, module, process and thread, caller file and line, with correlation IDs for timed operations. A bounded asynchronous queue holds 4096 entries and writes batches of up to 256; overflow counts discarded low-priority entries while synchronously preserving warnings and errors in a separate critical log. Primary files roll at 5 MB, and startup removes logs older than 30 days or beyond a total of 100 MB. Output is UTF-8 without a BOM and redacts GitHub tokens. The host, injected modules, manager and standalone updater follow the same rules, draining queued entries during normal shutdown.
+Logs are stored in `%TEMP%\EricSoft\VolumeMixerExtender\log` and use fixed English diagnostic text independently of UI translations. Entries include UTC time, level, module, process and thread, caller file and line, with correlation IDs for timed operations. A bounded asynchronous queue holds 4096 entries and writes batches of up to 256; overflow counts discarded low-priority entries while synchronously preserving warnings and errors in a separate critical log. Primary files roll at 5 MB, and startup removes logs older than 30 days or beyond a total of 100 MB. Output is UTF-8 without a BOM and redacts GitHub tokens. The host, injected modules, manager and standalone updater follow the same rules, draining queued entries during normal shutdown.
 
 ### Background host
 
@@ -168,10 +170,10 @@ flowchart TB
     GUI --> SVC
     SVC -->|deploy and hook| TAP
     TAP -->|page actions · named pipe| SVC
-    SVC --> OS["Windows audio APIs · registry · Startup folder"]
+    SVC --> OS["Windows audio APIs · registry"]
 ```
 
-*   **Implementation**: a C++20 Core and C# WPF manager, built through CMake; the archive contains `vmex.exe`, `vmex_manager.exe`, `vmex_core.dll`, `vmex_tap.dll`, `vmex_launcher.dll` and `xamldiagnostics.dll`. Extract all files into the same directory. The host does not depend on WPF.
+*   **Implementation**. CMake builds the C++20 Core and C# WPF manager. Setup installs `vmex.exe`, `vmex_manager.exe`, `vmex_core.dll`, `vmex_tap.dll`, `vmex_launcher.dll` and `xamldiagnostics.dll` in one directory. The host can run on its own.
 *   **One Core**: the background host and manager share the business layer and unified logging.
 *   **The page is the payload**: the interface is rendered by a module injected into the system shell, following the system light/dark theme and accent colour — no extra window and no tray presence.
 *   **Actions go through a local pipe**: write operations from the page are handed to the host over a named pipe, so the page itself never holds system handles for long.
@@ -199,7 +201,7 @@ Click the footer gear to open the manager, then select "Exit": panel integration
 <details>
 <summary><b>Does it need installing, and does it write to the registry?</b></summary>
 
-Normal features work after extraction. Enabling "Start with Windows" creates a shortcut in the Startup folder. User settings (for example "Show driver name") are stored under `HKCU\Software\EricSoft\VolumeMixerExtender`; logs and cached icons are stored under `%TEMP%\eric\VolumeMixerExtender`. The program loads its injection components from the extracted directory and hooks into the system shell. Recording mode requires a separately installed driver; driver installation and removal request administrator privileges.
+Setup and Core use the same `VolumeMixerExtender` entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. User settings are stored under `HKCU\Software\EricSoft\VolumeMixerExtender`. Logs and cached icons are stored under `%TEMP%\EricSoft\VolumeMixerExtender`. The program loads its components from the installation directory. Installing or removing the recording driver requires administrator privileges.
 </details>
 
 <details>
@@ -208,8 +210,7 @@ Normal features work after extraction. Enabling "Start with Windows" creates a s
 | Content | Location |
 | :--- | :--- |
 | User settings | `HKCU\Software\EricSoft\VolumeMixerExtender` |
-| Program configuration | `%LOCALAPPDATA%\VolumeMixerExtender\vmex.ini` |
-| Cache and logs | `%TEMP%\eric\VolumeMixerExtender`: logs in `log\` (one file per process session) and app icon cache in `icons\`, both safe to delete at any time |
+| Cache and logs | `%TEMP%\EricSoft\VolumeMixerExtender`: logs in `log\` (one file per process session) and app icon cache in `icons\`, both safe to delete at any time |
 
 Per-app redirections and the system default devices are stored by Windows itself (the persisted default endpoint table); the program keeps no second copy.
 </details>
@@ -217,7 +218,7 @@ Per-app redirections and the system default devices are stored by Windows itself
 <details>
 <summary><b>How do I upgrade?</b></summary>
 
-Let it exit first (**Manager → Exit**), then overwrite the original folder with the files from the new archive, and double-click `vmex.exe` again. The injected module lives inside the system shell process, so panel integration must end before replacing it.
+Use **Software update** in the manager to upgrade in place. For a manual upgrade, select **Exit** in the manager, then run the new Setup.
 </details>
 
 <details>
@@ -254,11 +255,11 @@ CTest verifies uninstall failure protection, partial audio reset failures, comma
 
 Tests are a separate local manual process. Run `dotnet test` in the repository root to automatically prepare fixtures and run every CTest suite and release workflow contract, with no arguments or additional entry points. Tests never commit or push, and normal builds do not run tests. See [testing instructions](../../Test/README.md) for coverage and report locations.
 
-Releases automatically check out the matching tag, build and verify the package, then upload it before publishing the notes. Failures return the release to draft. Remote builds do not run test suites or require test results. Local `output` archives do not need committing. After 48 hours, prereleases are promoted only when the package exists, the matching release build and upload pipeline succeeded, and there are no `block-release` issues or `[no-release]` marker.
+When a matching lowercase `v` tag is published as a Release, the workflow verifies the payload and builds a single Setup EXE with EricSoftInstaller v1.0.0. After uploading Setup, it reads the first line of `.releasenote.md` as the Release title and the remaining lines as the body. Failed releases return to draft. Promotion requires 48 hours, the Setup asset, a successful release run for that tag, and clearance of open `block-release` issues and `[no-release]` markers in the title or body.
 
 We welcome contributions of any kind — bug reports, documentation improvements or code (PRs).
 
-*   Found a problem or have an idea? Open an [Issue](https://github.com/EricZhang233/VolumeMixerExtender/issues) with reproduction steps and the logs from `%TEMP%\eric\VolumeMixerExtender\log`, and it will be handled faster.
+*   Found a problem or have an idea? Open an [Issue](https://github.com/EricZhang233/VolumeMixerExtender/issues) with reproduction steps and the logs from `%TEMP%\EricSoft\VolumeMixerExtender\log`, and it will be handled faster.
 *   Want to get involved in development? The project builds with CMake and Visual Studio, and the background host and manager share one Core, so a single change takes effect on both sides.
 
 If you find this project helpful, please give it a heart-felt ⭐️ **Star**!
@@ -275,5 +276,5 @@ If you find this project helpful, please give it a heart-felt ⭐️ **Star**!
 This project is licensed under [GPL-3.0](../../LICENSE).
 
 <div align="center">
-  Made with ❤️ by EricZhang233
+  Developed by EricSoft
 </div>

@@ -40,11 +40,9 @@
 - [X]  **存储位置已定**（2026-10-03）—— 三层，各有唯一来源：
   —— **用户配置**（要跨重启的东西）：`HKCU\Software\EricSoft\VolumeMixerExtender`（`Core/UserSettings.*`）。
   ⛔ 不再有任何 ini/文件副本充当"用户设置"，⛔ 也不存任何"事实的镜像"（如自启任务状态）
-  —— **安装根 = 程序文件 + 部署期配置**：`%LOCALAPPDATA%\VolumeMixerExtender`
-  （`platform::GetInstallDirectory()`）：`vmex.exe`、三个载荷、`vmex.ini`。
+  —— **安装根**：默认 `%LOCALAPPDATA%\Programs\EricSoft\VolumeMixerExtender`，存放程序和载荷。
   ⚠️ **日志已从这里搬走**（原先 `vmex.log` 和程序文件混在一处）
-  —— **缓存根（可丢）**：`%TEMP%\eric\VolumeMixerExtender`（`platform::GetCacheDirectory()`），
-  与隔壁 EricGameLauncher 的 `%TEMP%\eric\<App>` 同级、同名结构
+  —— **缓存根（可丢）**：`%TEMP%\EricSoft\VolumeMixerExtender`（`platform::GetCacheDirectory()`）。
   —— **日志**：`<缓存根>\log\<role>-<yyyyMMdd-HHmmss>.log`，**一次进程会话一个文件**
   （`role` = `app` / `launcher` / `tap`）—— 对齐隔壁 EricGameLauncher 的 `log\app-<stamp>.log`；
   同秒同角色再来一个进程时加 `-2` 后缀（⛔ 不是删掉别人的会话日志）
@@ -161,7 +159,7 @@
   ⇒ 只读 `Run` 值会**画"开"而实际不启动**（同一条规矩：画事实，不画记录）
   —— ⛔ **不存任何副本**：自启开关不是配置，就是"自启项到底在不在"这个事实，⛔ 不写 ini、不写我们自己的 `HKCU` 键
   —— ⛔ `<InstallRoot>\vmex.exe` 不存在时**拒绝注册**（否则留下一个每次登录都失败、还赖在「启动」列表里的项）；
-  路径取自 `platform::GetInstallDirectory()`
+  路径取自 `platform::GetApplicationDirectory()`
   —— ⛔ **读侧必须就地**：管道单向，payload 问不了宿主"现在开着吗"，而开关画的就是这个
   —— ✅ 已按 §6 补 CLI：`vmex_cli autostart` 查询 / `vmex_cli autostart on|off`（与设置页开关共用同一份实现）
   —— ✅ 实测（2026-10-03）：注册写入正确值；模拟用户在任务管理器里禁用（`StartupApproved = 0x03`）⇒ 开关读作"关"；
@@ -344,7 +342,7 @@
   下拉选「默认设备」= 清除且有可见反馈、`#system` 行不给重定向（pid=0 非法）
   —— ✅ **2026-10-04 补上蓝图里缺的"重定向端点显示"**：应用行名称下方常显一行「→ 端点名」（有重定向时才有）
   —— ℹ️ 逐像素对齐未单独出报告；几何验收见 `docs/verified-after-injection/13-footer-mount.md`
-  —— 注入组件从程序目录加载；日志与缓存使用 `%TEMP%\eric\VolumeMixerExtender`。
+  —— 注入组件从程序目录加载；日志与缓存使用 `%TEMP%\EricSoft\VolumeMixerExtender`。
   —— ℹ️ 面板 band=4 ⇒ `EnumWindows` / `FindWindow` / UIA `RootElement` 都看不到，只能前台窗口截图
   —— ⚠️ UIA 还得先钻到 `FrameworkId == "XAML"` 的**子 HWND**，否则 `Descendants` 一个都找不到
   —— ✅ 底栏三格已挂上，几何验收见 `docs/verified-after-injection/13-footer-mount.md`

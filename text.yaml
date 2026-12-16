@@ -100,7 +100,7 @@ driver.signature.invalid: 驱动签名、证书或目录校验失败，已停止
 driver.uninstall.confirm: 将先退出录制模式，再卸载 VB-CABLE。卸载后必须重启 Windows。VB-CABLE 是共享设备，卸载会影响使用它的其他程序。是否继续？
 about.title: 关于
 about.version: 版本 {0}
-about.developer: 开发者 EricZhang233\nC++20 核心、XAML 音量面板和 C# / WPF 管理器。
+about.developer: 开发者 EricSoft\nC++20 核心、XAML 音量面板和 C# / WPF 管理器。
 about.project: 项目主页：https://github.com/EricZhang233/VolumeMixerExtender
 about.license: 本项目采用 GNU GPL v3。第三方组件适用各自的许可。
 about.thirdParty: 第三方组件

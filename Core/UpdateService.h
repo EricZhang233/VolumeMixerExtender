@@ -22,7 +22,7 @@ namespace vmex::update
     [[nodiscard]] std::optional<std::array<unsigned, 4>> ParseVersion(std::wstring_view value);
     [[nodiscard]] bool ValidDigest(std::wstring_view value);
     [[nodiscard]] bool CheckDue(std::uint64_t last, std::uint64_t now);
-    [[nodiscard]] std::optional<Release> SelectRelease(std::wstring_view json, std::wstring_view current);
+    [[nodiscard]] std::optional<Release> SelectRelease(std::wstring_view json, std::wstring_view current, bool installed = false);
     Status Check(std::optional<Release>& release, std::stop_token stop = {});
     Status ExtractUpdater(const std::filesystem::path& executable);
     [[nodiscard]] std::wstring ReleasePage(const Release& release);

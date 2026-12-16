@@ -26,7 +26,7 @@
 ### 5. 按需引入的母法规范
 - `github-workflows.md`：采用 `post_release.yml` 与 `promote_prerelease.yml`。
 - 发布实现按用户要求对齐 EGL：标签检出后构建并验证 Release 包，上传成功后发布说明；失败退回草稿。远端不运行测试套件，测试不作为远端构建门槛。无需将本地 output 压缩包提交进仓库。
-- `devrules.md`：用户配置存于 `HKCU\Software\EricSoft\VolumeMixerExtender`，缓存与日志根为 `%TEMP%\eric\VolumeMixerExtender`。
+- `devrules.md`：用户配置存于 `HKCU\Software\EricSoft\VolumeMixerExtender`，缓存与日志根为 `%TEMP%\EricSoft\VolumeMixerExtender`。
 
 ### 6. 无 CLI 架构（替代母法第 6 条）
 

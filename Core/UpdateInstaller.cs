@@ -346,7 +346,7 @@ public static class UpdateRuntime
         public bool ReopenManager { get; set; }
     }
 
-    private static readonly string Cache = Path.Combine(Path.GetTempPath(), "eric", "VolumeMixerExtender");
+    internal static readonly string Cache = Path.Combine(Path.GetTempPath(), "EricSoft", "VolumeMixerExtender");
     private static readonly string RecoveryDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EricSoft", "VolumeMixerExtender", "Recovery");
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -378,11 +378,14 @@ public static class UpdateRuntime
         {
             var request = new JavaScriptSerializer().Deserialize<Request>(File.ReadAllText(requestPath)) ?? throw new InvalidDataException("UPDATE_REQUEST");
             string root = Path.GetFullPath(request.directory).TrimEnd(Path.DirectorySeparatorChar);
+            bool installed = IsEsiInstallation(root);
+            string packageName = installed ? "VolumeMixerExtender_Setup_" + request.version + ".exe" :
+                "VolumeMixerExtender_" + request.version + ".zip";
             if (root.Length <= Path.GetPathRoot(root).Length || !Directory.Exists(root) ||
                 !Version.TryParse(request.version, out Version target) || target.Build < 0 ||
                 (request.tag != "v" + request.version && request.tag != "V" + request.version && request.tag != request.version) ||
                 request.url != "https://github.com/EricZhang233/VolumeMixerExtender/releases/download/" + request.tag +
-                    "/VolumeMixerExtender_" + request.version + ".zip" || request.size <= 0 || request.size > 1024L * 1024 * 1024 ||
+                    "/" + packageName || request.size <= 0 || request.size > 1024L * 1024 * 1024 ||
                 request.managerProcessId < 0)
                 throw new InvalidDataException("UPDATE_REQUEST");
             using var mutex = new Mutex(false, "Local\\VmExt.Update.S" + Process.GetCurrentProcess().SessionId);
@@ -394,8 +397,8 @@ public static class UpdateRuntime
             {
                 installDirectory = root;
                 string physical = ResolveRoot(root);
-                using var lease = UpdateTransaction.AcquireLease(physical);
-                if (UpdateTransaction.RecoverPending(physical, () => StopCandidate(root, null)))
+                using var lease = installed ? null : UpdateTransaction.AcquireLease(physical);
+                if (!installed && UpdateTransaction.RecoverPending(physical, () => StopCandidate(root, null)))
                     EnsureHost(root);
                 var current = FileVersionInfo.GetVersionInfo(UpdateTransaction.Contained(physical, "vmex_core.dll"));
                 if (UpdateTransaction.Normalize(target) <= new Version(current.FileMajorPart, current.FileMinorPart, current.FileBuildPart, current.FilePrivatePart))
@@ -404,9 +407,17 @@ public static class UpdateRuntime
                 using var operation = Logger.Value.StartOperation("update", "Install " + target);
                 Log("Downloading update version=" + target);
                 using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(35));
-                packagePath = Path.Combine(Path.GetDirectoryName(requestPath)!, "package-" + Guid.NewGuid().ToString("N") + ".zip");
+                packagePath = Path.Combine(Path.GetDirectoryName(requestPath)!, "package-" + Guid.NewGuid().ToString("N") +
+                    (installed ? ".exe" : ".zip"));
                 Download(request, packagePath, deadline.Token).GetAwaiter().GetResult();
                 using var package = new FileStream(packagePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (installed)
+                {
+                    ApplySetup(package, packagePath, request.digest, root, target, manager, deadline.Token);
+                    succeeded = true;
+                    Log("ESI update completed version=" + target);
+                    return 0;
+                }
                 string? recovery = null;
                 UpdateTransaction.InstallVerified(package, request.digest, physical, target,
                     () =>
@@ -454,6 +465,44 @@ public static class UpdateRuntime
             try { if (packagePath != null) File.Delete(packagePath); } catch { }
             try { File.Delete(requestPath); } catch { }
             if (Logger.IsValueCreated) Logger.Value.Dispose();
+        }
+    }
+
+    private static bool IsEsiInstallation(string root)
+    {
+        using var registration = Registry.CurrentUser.OpenSubKey(
+            @"Software\Microsoft\Windows\CurrentVersion\Uninstall\VolumeMixerExtender");
+        if (!(registration?.GetValue("InstallLocation") is string location) || !Directory.Exists(location) ||
+            !File.Exists(Path.Combine(root, "Uninstall.exe"))) return false;
+        return string.Equals(ResolveRoot(location), ResolveRoot(root), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void ApplySetup(Stream package, string packagePath, string digest, string root, Version target,
+        Process? manager, CancellationToken cancellation)
+    {
+        if (!UpdateTransaction.Verify(package, digest)) throw new InvalidDataException("UPDATE_HASH_MISMATCH");
+        UpdateTransaction.ValidateBinary(packagePath, target);
+        WaitForClients(root, cancellation, manager);
+        cancellation.ThrowIfCancellationRequested();
+        using var host = FindClient("vmex", root);
+        StopCore(root, forUpdate: true);
+        try
+        {
+            using var setup = Process.Start(new ProcessStartInfo(packagePath)
+            {
+                Arguments = "--update --unattended --in-use close --directory \"" + root + "\" --sha256 " + digest,
+                WorkingDirectory = Path.GetDirectoryName(packagePath), UseShellExecute = false, CreateNoWindow = true
+            }) ?? throw new IOException("UPDATE_SETUP_LAUNCH");
+            setup.WaitForExit();
+            if (setup.ExitCode != 0) throw new IOException("UPDATE_SETUP_FAILED:" + setup.ExitCode);
+        }
+        finally
+        {
+            if (host != null)
+            {
+                try { EnsureHost(root); }
+                catch (Exception error) { Log("Host restart after ESI update failed", error, FileLog.Level.Warn); }
+            }
         }
     }
 

@@ -6,7 +6,7 @@ namespace vmex::maintenance
     {
         for (const auto step : { &IUninstallActions::DisableAutostart, &IUninstallActions::StopHost,
                                 &IUninstallActions::ResetAudioPreferences, &IUninstallActions::RemoveSettings,
-                                &IUninstallActions::RemoveConfig, &IUninstallActions::CloseLogsAndRemoveCache })
+                                &IUninstallActions::CloseLogsAndRemoveCache })
         {
             const auto result = (actions.*step)();
             if (!result) return result;

@@ -10,8 +10,8 @@ on:
         value: ${{ jobs.build.outputs.version }}
       artifact_name:
         value: ${{ jobs.build.outputs.artifact_name }}
-      package_name:
-        value: ${{ jobs.build.outputs.package_name }}
+      setup_name:
+        value: ${{ jobs.build.outputs.setup_name }}
   workflow_dispatch:
     inputs:
       tag:
@@ -28,7 +28,7 @@ jobs:
     outputs:
       version: ${{ steps.package.outputs.version }}
       artifact_name: ${{ steps.package.outputs.artifact_name }}
-      package_name: ${{ steps.package.outputs.package_name }}
+      setup_name: ${{ steps.package.outputs.setup_name }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -47,7 +47,7 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: ${{ steps.package.outputs.artifact_name }}
-          path: ${{ steps.package.outputs.package_path }}
+          path: ${{ steps.package.outputs.setup_path }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

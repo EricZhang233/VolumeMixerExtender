@@ -124,7 +124,7 @@ namespace vmex::log
             {
                 static std::mutex gate;
                 std::lock_guard lock(gate);
-                Append(std::filesystem::temp_directory_path() / L"volumemixerextender-log-error.txt",
+                Append(platform::GetCacheDirectory() / L"log-error.txt",
                     Timestamp(std::chrono::system_clock::now()) + L" " + std::wstring(reason));
             }
             catch (...) {}

@@ -12,7 +12,6 @@ namespace vmex::maintenance
         virtual Status StopHost() = 0;
         virtual Status ResetAudioPreferences() = 0;
         virtual Status RemoveSettings() = 0;
-        virtual Status RemoveConfig() = 0;
         virtual Status CloseLogsAndRemoveCache() = 0;
     };
 

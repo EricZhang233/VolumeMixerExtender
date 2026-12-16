@@ -1,7 +1,6 @@
 #pragma once
 
 #include "AudioDeviceManager.h"
-#include "ConfigService.h"
 #include "EndpointPolicyService.h"
 #include "Foundation.h"
 #include "InjectionService.h"
@@ -12,11 +11,9 @@ namespace vmex
 {
     struct AppOptions final
     {
-        std::filesystem::path configFile;
         std::filesystem::path logFile;
         log::Level logLevel = log::Level::Info;
         bool autorun = false;
-        bool saveConfig = true;
     };
 
     class App final
@@ -32,7 +29,6 @@ namespace vmex
         [[nodiscard]] std::wstring Version() const;
 
         [[nodiscard]] text::TextService& Text() noexcept;
-        [[nodiscard]] config::ConfigService& Config() noexcept;
         [[nodiscard]] audio::IAudioDeviceManager& AudioDevices();
         [[nodiscard]] audio::IEndpointPolicyService& EndpointPolicy();
         [[nodiscard]] inject::IInjectionService& Injection();

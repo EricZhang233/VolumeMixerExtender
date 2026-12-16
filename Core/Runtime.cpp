@@ -1,7 +1,5 @@
 #include "Runtime.h"
 
-#include "Platform.h"
-
 #include <windows.h>
 #include <shellapi.h>
 
@@ -25,8 +23,6 @@ namespace vmex::runtime
     AppOptions BuildOptions(bool autorun)
     {
         AppOptions options;
-        const auto base = platform::GetInstallDirectory();
-        options.configFile = base / L"vmex.ini";
         options.logFile = log::SessionLogFile(L"app");
         options.autorun = autorun;
 

@@ -365,10 +365,6 @@ namespace vmex::management
             {
                 return Report(L"uninstall-settings", settings::RemoveAll() ? Status::Ok() : Status::Failed(L"settings-delete"));
             }
-            Status RemoveConfig() override
-            {
-                return Report(L"uninstall-config", RemovePath(platform::GetInstallDirectory() / L"vmex.ini", false));
-            }
             Status CloseLogsAndRemoveCache() override
             {
                 Report(L"uninstall-cleanup", Status::Ok());

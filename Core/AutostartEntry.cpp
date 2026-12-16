@@ -5,196 +5,126 @@
 #include "TextService.h"
 
 #include <windows.h>
+#include <shellapi.h>
 
-#include <objbase.h>
-#include <shlobj.h>
-#include <shobjidl.h>
-
-#include <string>
-#include <string_view>
-#include <vector>
+#include <array>
 
 namespace vmex::autostart
 {
     namespace
     {
-        constexpr std::wstring_view kChannel = L"autostart";
-
-        constexpr wchar_t kStartupApprovedKey[] =
-            L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder";
-
+        constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+        constexpr wchar_t kApprovalKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
         constexpr wchar_t kHostExecutable[] = L"vmex.exe";
-        constexpr wchar_t kHostArguments[] = L"-autorun";
-        constexpr wchar_t kShortcutName[] = L"VolumeMixerExtender.lnk";
+        constexpr wchar_t kHostArgument[] = L"-autorun";
 
-        constexpr std::size_t kApprovedHeaderBytes = 2;
-
-        void Warn(std::wstring_view message, std::vector<std::wstring> args = {}, std::source_location location = std::source_location::current())
+        struct Key final
         {
-            log::Logger::Instance().WriteFormat(log::Level::Warn, kChannel, message, args, location);
+            HKEY handle = nullptr;
+            ~Key() { if (handle) ::RegCloseKey(handle); }
+        };
+
+        std::filesystem::path HostPath()
+        {
+            const auto directory = platform::GetApplicationDirectory();
+            return directory.empty() ? std::filesystem::path{} : directory / kHostExecutable;
         }
 
-        void Info(std::wstring_view message, std::vector<std::wstring> args = {}, std::source_location location = std::source_location::current())
+        bool OwnsCommand(const wchar_t* command, const std::filesystem::path& host)
         {
-            log::Logger::Instance().WriteFormat(log::Level::Info, kChannel, message, args, location);
+            if (host.empty() || !command[0]) return false;
+            int count = 0;
+            auto arguments = ::CommandLineToArgvW(command, &count);
+            if (!arguments) return false;
+            const bool matches = count >= 1 && _wcsicmp(arguments[0], host.c_str()) == 0;
+            ::LocalFree(arguments);
+            return matches;
         }
 
-        std::filesystem::path StartupFolderPath()
+        LSTATUS ReadCommand(std::array<wchar_t, 261>& command)
         {
-            PWSTR raw = nullptr;
-            const HRESULT hr =
-                ::SHGetKnownFolderPath(FOLDERID_Startup, KF_FLAG_CREATE, nullptr, &raw);
-            if (FAILED(hr) || raw == nullptr)
-            {
-                return {};
-            }
-            std::filesystem::path path(raw);
-            ::CoTaskMemFree(raw);
-            return path;
-        }
-
-        std::filesystem::path ShortcutPath()
-        {
-            const auto startup = StartupFolderPath();
-            if (startup.empty())
-            {
-                return {};
-            }
-            return startup / std::wstring(kShortcutName);
-        }
-
-        HRESULT CreateShortcut(const std::filesystem::path& link, const std::wstring& target,
-                               const std::wstring& arguments)
-        {
-            IShellLinkW* shellLink = nullptr;
-            HRESULT hr = ::CoCreateInstance(
-                CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IShellLinkW),
-                reinterpret_cast<void**>(&shellLink));
-            if (FAILED(hr))
-            {
-                return hr;
-            }
-
-            shellLink->SetPath(target.c_str());
-            shellLink->SetArguments(arguments.c_str());
-            shellLink->SetShowCmd(SW_SHOWNORMAL);
-
-            IPersistFile* persist = nullptr;
-            hr = shellLink->QueryInterface(
-                __uuidof(IPersistFile), reinterpret_cast<void**>(&persist));
-            if (SUCCEEDED(hr))
-            {
-                hr = persist->Save(link.c_str(), TRUE);
-                persist->Release();
-            }
-            shellLink->Release();
-            return hr;
+            DWORD size = static_cast<DWORD>(sizeof(command));
+            return ::RegGetValueW(HKEY_CURRENT_USER, kRunKey, AutostartEntry::kValueName, RRF_RT_REG_SZ,
+                nullptr, command.data(), &size);
         }
 
         bool IsSuppressedBySystem()
         {
-            for (const wchar_t* name : { kShortcutName, AutostartEntry::kValueName })
-            {
-                BYTE buffer[16] = {};
-                DWORD bytes = sizeof(buffer);
-                const LSTATUS status = ::RegGetValueW(
-                    HKEY_CURRENT_USER, kStartupApprovedKey, name, RRF_RT_REG_BINARY,
-                    nullptr, buffer, &bytes);
-                if (status == ERROR_SUCCESS && bytes >= kApprovedHeaderBytes &&
-                    (buffer[0] & 0x01) != 0)
-                {
-                    return true;
-                }
-            }
-            return false;
+            std::array<BYTE, 16> approval{};
+            DWORD size = static_cast<DWORD>(approval.size());
+            return ::RegGetValueW(HKEY_CURRENT_USER, kApprovalKey, AutostartEntry::kValueName, RRF_RT_REG_BINARY,
+                nullptr, approval.data(), &size) == ERROR_SUCCESS && size >= 2 && (approval.front() & 1) != 0;
         }
 
         void ClearSuppression()
         {
-            HKEY key = nullptr;
-            if (::RegOpenKeyExW(
-                    HKEY_CURRENT_USER, kStartupApprovedKey, 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS)
-            {
-                return;
-            }
-            for (const wchar_t* name : { kShortcutName, AutostartEntry::kValueName })
-            {
-                ::RegDeleteValueW(key, name);
-            }
-            ::RegCloseKey(key);
+            ::RegDeleteKeyValueW(HKEY_CURRENT_USER, kApprovalKey, AutostartEntry::kValueName);
+        }
+
+        bool ReportError(std::wstring& error, std::wstring_view key, LSTATUS status)
+        {
+            const auto detail = std::to_wstring(status);
+            error = text::Embedded().ResolveFormat(key, { detail });
+            log::Logger::Instance().WriteFormat(log::Level::Warn, L"autostart",
+                L"Autostart registry operation failed code={0}", { detail });
+            return false;
         }
     }
 
     bool AutostartEntry::IsEnabled()
     {
-        const auto link = ShortcutPath();
-        if (link.empty() || !platform::FileExists(link))
-        {
-            Info(L"Autostart entry missing; enabled=false");
-            return false;
-        }
-
-        if (IsSuppressedBySystem())
-        {
-            Info(L"Autostart entry suppressed by Windows path={0}", { link.wstring() });
-            return false;
-        }
-
-        Info(L"Autostart entry enabled path={0}", { link.wstring() });
-        return true;
+        std::array<wchar_t, 261> command{};
+        return ReadCommand(command) == ERROR_SUCCESS && OwnsCommand(command.data(), HostPath()) &&
+            !IsSuppressedBySystem();
     }
 
     bool AutostartEntry::Enable(std::wstring& error)
     {
         error.clear();
-
-        const std::wstring exe = (platform::GetExecutableDirectory() / kHostExecutable).wstring();
-        if (!platform::FileExists(exe))
+        const auto host = HostPath();
+        if (!platform::FileExists(host))
         {
-            error = text::Embedded().ResolveFormat(L"autostart.error.exe_missing", { exe });
-            Warn(L"Autostart registration rejected; executable missing path={0}", { exe });
+            error = text::Embedded().ResolveFormat(L"autostart.error.exe_missing", { host.wstring() });
             return false;
         }
 
-        const auto link = ShortcutPath();
-        if (link.empty())
-        {
-            const std::wstring detail = std::to_wstring(static_cast<unsigned long>(E_FAIL));
-            error = text::Embedded().ResolveFormat(L"autostart.error.write_failed", { detail });
-            Warn(L"Autostart registration failed target={0} detail={1}", { exe, detail });
-            return false;
-        }
+        const auto command = L"\"" + host.wstring() + L"\" \"" + kHostArgument + L"\"";
+        if (command.size() > 260)
+            return ReportError(error, L"autostart.error.write_failed", ERROR_FILENAME_EXCED_RANGE);
 
-        const std::wstring command = L"\"" + exe + L"\" " + kHostArguments;
-        const HRESULT hr = CreateShortcut(link, exe, std::wstring(kHostArguments));
-        if (FAILED(hr))
-        {
-            const std::wstring detail = std::to_wstring(static_cast<unsigned long>(hr));
-            error = text::Embedded().ResolveFormat(L"autostart.error.write_failed", { detail });
-            Warn(L"Autostart registration failed target={0} detail={1}", { command, detail });
-            return false;
-        }
+        std::array<wchar_t, 261> current{};
+        LSTATUS status = ReadCommand(current);
+        if (status == ERROR_SUCCESS && !OwnsCommand(current.data(), host))
+            return ReportError(error, L"autostart.error.write_failed", ERROR_ALREADY_EXISTS);
+        if (status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND)
+            return ReportError(error, L"autostart.error.write_failed", status);
+
+        Key run;
+        status = ::RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &run.handle, nullptr);
+        if (status == ERROR_SUCCESS)
+            status = ::RegSetValueExW(run.handle, kValueName, 0, REG_SZ,
+                reinterpret_cast<const BYTE*>(command.c_str()), static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+        if (status != ERROR_SUCCESS) return ReportError(error, L"autostart.error.write_failed", status);
 
         ClearSuppression();
-        Info(L"Autostart registered command={0}", { command });
+        log::Logger::Instance().Write(log::Level::Info, L"autostart", L"Autostart registered");
         return true;
     }
 
     bool AutostartEntry::Disable(std::wstring& error)
     {
         error.clear();
+        std::array<wchar_t, 261> command{};
+        const auto status = ReadCommand(command);
+        if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) return true;
+        if (status != ERROR_SUCCESS) return ReportError(error, L"autostart.error.delete_failed", status);
+        if (!OwnsCommand(command.data(), HostPath())) return true;
 
-        const auto link = ShortcutPath();
-        if (!link.empty() && platform::FileExists(link) && ::DeleteFileW(link.c_str()) == FALSE)
-        {
-            const std::wstring detail = std::to_wstring(::GetLastError());
-            error = text::Embedded().ResolveFormat(L"autostart.error.delete_failed", { detail });
-            Warn(L"Autostart removal failed detail={0}", { detail });
-            return false;
-        }
-
+        const auto deleted = ::RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, kValueName);
+        if (deleted != ERROR_SUCCESS && deleted != ERROR_FILE_NOT_FOUND)
+            return ReportError(error, L"autostart.error.delete_failed", deleted);
         ClearSuppression();
-        Info(L"Autostart removed");
+        log::Logger::Instance().Write(log::Level::Info, L"autostart", L"Autostart removed");
         return true;
     }
 }

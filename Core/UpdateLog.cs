@@ -74,7 +74,11 @@ internal sealed class FileLog : IDisposable
 
     private static void Failure(Exception error)
     {
-        try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "volumemixerextender-log-error.txt"), Redact(error.ToString()) + Environment.NewLine); }
+        try
+        {
+            Directory.CreateDirectory(UpdateRuntime.Cache);
+            File.AppendAllText(Path.Combine(UpdateRuntime.Cache, "log-error.txt"), Redact(error.ToString()) + Environment.NewLine);
+        }
         catch { }
     }
 

@@ -18,7 +18,6 @@ add_library(vmex_core SHARED
     AudioMirror.cpp
     AudioRoutingCleanup.cpp
     AutostartEntry.cpp
-    ConfigService.cpp
     EndpointPolicyService.cpp
     EndpointVisibility.cpp
     Foundation.cpp

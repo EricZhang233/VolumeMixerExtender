@@ -40,18 +40,33 @@ check('draft recovery covers every release stage without a test dependency', () 
 check('release build disables testing and retains package verification', () => {
   const build = read('.github/scripts/build-release.ps1');
   assert.match(build, /-DBUILD_TESTING=OFF/);
-  assert.match(build, /--config Release --target package/);
-  assert.match(build, /Archive differs from fresh build/);
+  assert.match(build, /--config Release --target vmex_setup_payload/);
+  assert.match(build, /Payload differs from fresh build/);
   assert.match(build, /DiagnosticsPackageTests\.ps1/);
   assert.match(build, /DriverPackageTests\.ps1/);
   assert.doesNotMatch(build, /\bctest\b|vmex_tests|--self-test/);
+});
+check('release uploads Setup only and selects startup by default', () => {
+  const config = read('installer/installer.yaml');
+  assert.match(config, /^productId: VolumeMixerExtender\r?$/m);
+  assert.match(config, /^startupScope: user\r?$/m);
+  assert.match(config, /^startupMode: checked\r?$/m);
+  assert.match(config, /^startupExecutable: vmex\.exe\r?$/m);
+  assert.match(config, /^startupArguments: \['-autorun'\]\r?$/m);
+  assert.ok(read('Core/AutostartEntry.h').includes('kValueName[] = L"VolumeMixerExtender"'));
+  assert.match(config, /^tempSubdirectory: '\{publisher\}\\\{productName\}'\r?$/m);
+  assert.match(config, /^defaultKeepData: false\r?$/m);
+  assert.match(section('upload_asset'), /needs\.build\.outputs\.setup_name/);
+  assert.doesNotMatch(section('upload_asset'), /package_name|\.zip/);
+  assert.doesNotMatch(read('.github/scripts/build-release.ps1'), /\.zip|--target package/);
+  assert.match(read('.github/workflows/promote_prerelease.yml'), /VolumeMixerExtender_Setup_\$\{version\}\.exe/);
 });
 check('normal configure defaults to tests disabled', () => assert.match(read('CMakeLists.txt'), /option\(BUILD_TESTING "[^"]+" OFF\)\s+include\(CTest\)/));
 check('the distribution omits the removed command-line layer', () => {
   for (const path of ['CliProgram.cpp', 'CliService.cpp', 'CliService.h', 'Core/CliTypes.cpp', 'Core/CliTypes.h', 'Core/CommandRegistry.cpp', 'Core/CommandRegistry.h']) {
     assert.equal(existsSync(new URL(path, root)), false, path);
   }
-  for (const path of ['CMakeLists.txt', 'Core/CMakeLists.txt', 'cmake/Package.cmake', '.github/scripts/build-release.ps1']) {
+  for (const path of ['CMakeLists.txt', 'Core/CMakeLists.txt', '.github/scripts/build-release.ps1']) {
     assert.doesNotMatch(read(path), /vmex_cli|CliProgram|CliService|CliTypes|CommandRegistry/);
   }
 });
@@ -63,12 +78,12 @@ check('diagnostic messages are independent from UI localization', () => {
 });
 check('promotion retains release success, asset, age and blocking checks', () => {
   const promotion = read('.github/workflows/promote_prerelease.yml');
-  for (const required of ["workflow_id: 'post_release.yml'", "latestRun.conclusion !== 'success'", "latestRun.status !== 'completed'", 'asset.size > 0', 'hoursSincePublish >= 48', '[no-release]', 'block-release']) assert.ok(promotion.includes(required));
+  for (const required of ["workflow_id: 'post_release.yml'", "latestRun.conclusion !== 'success'", "latestRun.status !== 'completed'", 'asset.size > 0', 'hoursSincePublish < 48', 'no-release|build-in-progress', 'block-release']) assert.ok(promotion.includes(required), required);
 });
 
 const release = { id: 17, tag_name: 'v1.2.3', published_at: '2026-10-01T00:00:00Z', draft: false };
 const context = { repo: { owner: 'fixture', repo: 'fixture' }, payload: { release } };
-const notes = 'Tagged notes\n';
+const notes = 'Tagged title\r\nTagged notes\r\n';
 for (const job of ['prepare_release', 'publish_notes', 'draft_failed_release']) {
   for (const scenario of ['success', 'republished', 'permission-error']) {
     let updates = [];
@@ -92,7 +107,13 @@ for (const job of ['prepare_release', 'publish_notes', 'draft_failed_release']) 
       assert.equal(updates.length, scenario === 'success' ? 1 : 0);
       if (scenario === 'success') {
         if (job === 'draft_failed_release') assert.equal(updates[0].draft, true);
-        else assert.equal(updates[0].body, job === 'prepare_release' ? '正在构建，稍后将在此显示更新日志和软件包' : notes);
+        else if (job === 'prepare_release') {
+          assert.equal(updates[0].body, '正在构建，稍后将在此显示更新日志和软件包\n\n[build-in-progress]');
+          assert.equal(updates[0].name, undefined);
+        } else {
+          assert.equal(updates[0].name, 'Tagged title');
+          assert.equal(updates[0].body, 'Tagged notes\r\n');
+        }
       }
     });
   }

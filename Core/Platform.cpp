@@ -125,35 +125,25 @@ namespace vmex::platform
         }
     }
 
-    std::filesystem::path GetLocalAppDataDirectory()
+    std::filesystem::path GetRegisteredUninstaller()
     {
-        const auto length = ::GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
-        if (length == 0)
-        {
-            return GetExecutableDirectory();
-        }
+        constexpr auto registration = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VolumeMixerExtender";
+        std::array<wchar_t, 32768> root{};
+        DWORD size = static_cast<DWORD>(sizeof(root));
+        if (::RegGetValueW(HKEY_CURRENT_USER, registration, L"InstallLocation", RRF_RT_REG_SZ,
+            nullptr, root.data(), &size) != ERROR_SUCCESS || !root.front()) return {};
 
-        std::wstring buffer(length, L'\0');
-        ::GetEnvironmentVariableW(L"LOCALAPPDATA", buffer.data(), length);
-        while (!buffer.empty() && buffer.back() == L'\0')
-        {
-            buffer.pop_back();
-        }
-        return std::filesystem::path(buffer);
-    }
-
-    std::filesystem::path GetInstallDirectory()
-    {
-        return GetLocalAppDataDirectory() / kInstallDirectoryName;
+        const auto directory = GetApplicationDirectory();
+        if (directory.empty()) return {};
+        const auto uninstaller = directory / L"Uninstall.exe";
+        std::error_code error;
+        return std::filesystem::equivalent(root.data(), directory, error) && FileExists(uninstaller)
+            ? uninstaller : std::filesystem::path{};
     }
 
     std::filesystem::path GetCacheDirectory()
     {
-        wchar_t buffer[MAX_PATH] = {};
-        const DWORD length = ::GetTempPathW(MAX_PATH, buffer);
-        const std::filesystem::path temp =
-            length > 0 ? std::filesystem::path(buffer) : GetExecutableDirectory();
-        return temp / L"eric" / kInstallDirectoryName;
+        return std::filesystem::temp_directory_path() / L"EricSoft" / L"VolumeMixerExtender";
     }
 
     std::wstring GetMachineName()

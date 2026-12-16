@@ -1,5 +1,4 @@
 #include "MaintenanceWorkflow.h"
-#include "ConfigService.h"
 #include "TapCommand.h"
 #include "TapPipeServer.h"
 #include "TextService.h"
@@ -44,7 +43,6 @@ namespace
         bool running = true;
         bool logsOpen = true;
         bool settingsPresent = true;
-        bool configPresent = true;
         bool cachePresent = true;
         bool autostart = true;
         bool audioPresent = true;
@@ -78,15 +76,9 @@ namespace
             if (result) settingsPresent = false;
             return result;
         }
-        vmex::Status RemoveConfig() override
-        {
-            auto result = Next();
-            if (result) configPresent = false;
-            return result;
-        }
         vmex::Status CloseLogsAndRemoveCache() override
         {
-            Require(!running && !settingsPresent && !configPresent, "Cache cleanup must be last");
+            Require(!running && !settingsPresent, "Cache cleanup must be last");
             auto result = Next();
             if (result)
             {
@@ -99,7 +91,7 @@ namespace
 
     void UninstallFailures()
     {
-        for (int fail = 0; fail < 6; ++fail)
+        for (int fail = 0; fail < 5; ++fail)
         {
             UninstallProbe probe;
             probe.failAt = fail;
@@ -112,7 +104,7 @@ namespace
         UninstallProbe success;
         Require(vmex::maintenance::RunUninstall(success).IsOk(), "Uninstall should complete");
         Require(!success.running && !success.autostart && !success.audioPresent && !success.settingsPresent &&
-                !success.configPresent && !success.cachePresent && !success.logsOpen, "Uninstall must clean all state");
+                !success.cachePresent && !success.logsOpen, "Uninstall must clean all state");
     }
 
     void AudioSessionReset()
@@ -1166,12 +1158,15 @@ namespace
             "Update packages require a complete SHA256 digest");
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         struct Apartment { ~Apartment() { winrt::uninit_apartment(); } } apartment;
-        const auto release = [](std::wstring version, bool prerelease, bool draft, std::wstring digest, std::wstring host = L"https://github.com/")
+        const auto release = [](std::wstring version, bool prerelease, bool draft, std::wstring digest,
+            std::wstring host = L"https://github.com/", bool setup = false)
         {
+            const auto name = std::wstring(L"VolumeMixerExtender_") + (setup ? L"Setup_" : L"") + version +
+                (setup ? L".exe" : L".zip");
             return L"{\"tag_name\":\"v" + version + L"\",\"draft\":" + (draft ? L"true" : L"false") +
-                L",\"prerelease\":" + (prerelease ? L"true" : L"false") + L",\"assets\":[{\"name\":\"VolumeMixerExtender_" + version +
-                L".zip\",\"browser_download_url\":\"" + host + L"EricZhang233/VolumeMixerExtender/releases/download/v" + version +
-                L"/VolumeMixerExtender_" + version + L".zip\",\"size\":123,\"digest\":" + digest + L"}]}";
+                L",\"prerelease\":" + (prerelease ? L"true" : L"false") + L",\"assets\":[{\"name\":\"" + name +
+                L"\",\"browser_download_url\":\"" + host + L"EricZhang233/VolumeMixerExtender/releases/download/v" + version +
+                L"/" + name + L"\",\"size\":123,\"digest\":" + digest + L"}]}";
         };
         const auto hash = L"\"sha256:" + std::wstring(64, L'a') + L"\"";
         const auto json = L"[" + release(L"2.0.0", true, false, hash) + L"," + release(L"1.2.0", false, false, hash) +
@@ -1181,6 +1176,11 @@ namespace
         Require(stable && stable->version == L"1.2.0",
             "Only stable releases with a complete hash and the official download URL may be installed");
         Require(!SelectRelease(json, L"1.2.0"), "Updates must never downgrade, reinstall or accept prereleases");
+        Require(!SelectRelease(json, L"1.0.1", true), "An ESI installation must not use a portable ZIP to update");
+        const auto setup = SelectRelease(L"[" + release(L"1.3.0", false, false, hash, L"https://github.com/", true) +
+            L"," + release(L"1.4.0", false, false, hash) + L"]", L"1.0.1", true);
+        Require(setup && setup->version == L"1.3.0" && setup->url.ends_with(L"VolumeMixerExtender_Setup_1.3.0.exe"),
+            "An ESI installation must select the newest verified Setup");
         Require(ReleasePage(*stable) == L"https://github.com/EricZhang233/VolumeMixerExtender/releases/tag/v1.2.0",
             "Release notes must open the exact selected version");
         auto unsafeRelease = *stable;
@@ -1275,25 +1275,6 @@ namespace
 
     void Config()
     {
-        const auto root = std::filesystem::temp_directory_path() /
-            (L"vmex-tests-" + std::to_wstring(::GetCurrentProcessId()));
-        std::filesystem::create_directories(root);
-        const auto file = root / L"中文 配置.ini";
-        vmex::config::ConfigService source;
-        Require(source.Load(file).IsOk(), "Missing configuration must load defaults");
-        Require(!std::filesystem::exists(file), "Reading defaults must not write configuration");
-        source.SetBool(L"general", L"visible", false);
-        source.SetString(L"general", L"name", L"声音 面板");
-        Require(source.Save().IsOk(), "Configuration save failed");
-        vmex::config::ConfigService restored;
-        Require(restored.Load(file).IsOk(), "Configuration reload failed");
-        Require(!restored.GetBool(L"general", L"visible", true), "Boolean configuration did not persist");
-        Require(restored.GetString(L"general", L"name", L"") == L"声音 面板", "Unicode configuration did not round trip");
-        Require(restored.SourceEncodingIsCanonical(), "Configuration encoding is not canonical");
-        std::filesystem::remove(file);
-        Require(!std::filesystem::exists(file), "Configuration cleanup failed");
-        std::filesystem::remove(root);
-
         using vmex::audio::DeviceIcon;
         using vmex::audio::ResolveDeviceIcon;
         using namespace vmex::settings;

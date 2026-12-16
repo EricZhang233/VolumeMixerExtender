@@ -68,7 +68,6 @@ namespace vmex
     {
         AppOptions options;
         text::TextService text;
-        config::ConfigService config;
         std::unique_ptr<audio::IAudioDeviceManager> audioDevices;
         std::unique_ptr<audio::IEndpointPolicyService> endpointPolicy;
         std::unique_ptr<inject::IInjectionService> injection;
@@ -156,21 +155,6 @@ namespace vmex
             L"UI text resources loaded count={0}",
             { std::to_wstring(m_impl->text.Count()) });
 
-        if (!options.configFile.empty())
-        {
-            log::Logger::Instance().WriteFormat(
-                log::Level::Info,
-                kChannel,
-                L"Application initialization config={0}",
-                { options.configFile.wstring() });
-
-            const auto configStatus = m_impl->config.Load(options.configFile);
-            if (!configStatus.IsOk())
-            {
-                return configStatus;
-            }
-        }
-
         m_impl->audioDevices = audio::CreateAudioDeviceManager();
         m_impl->endpointPolicy = audio::CreateEndpointPolicyService();
         m_impl->injection = inject::CreateInjectionService();
@@ -195,11 +179,6 @@ namespace vmex
         }
 
         StopServing();
-
-        if (m_impl->options.saveConfig && !m_impl->options.configFile.empty())
-        {
-            m_impl->config.Save();
-        }
 
         log::Logger::Instance().Write(log::Level::Info, kChannel, L"Application shutdown");
         log::Logger::Instance().Flush();
@@ -232,11 +211,6 @@ namespace vmex
     text::TextService& App::Text() noexcept
     {
         return m_impl->text;
-    }
-
-    config::ConfigService& App::Config() noexcept
-    {
-        return m_impl->config;
     }
 
     audio::IAudioDeviceManager& App::AudioDevices()

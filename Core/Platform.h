@@ -23,10 +23,7 @@ namespace vmex::platform
     [[nodiscard]] std::filesystem::path GetExecutablePath();
     [[nodiscard]] std::filesystem::path GetExecutableDirectory();
     [[nodiscard]] std::filesystem::path GetApplicationDirectory();
-    [[nodiscard]] std::filesystem::path GetLocalAppDataDirectory();
-
-    inline constexpr std::wstring_view kInstallDirectoryName = L"VolumeMixerExtender";
-    [[nodiscard]] std::filesystem::path GetInstallDirectory();
+    [[nodiscard]] std::filesystem::path GetRegisteredUninstaller();
     [[nodiscard]] std::filesystem::path GetCacheDirectory();
     [[nodiscard]] std::wstring GetMachineName();
     [[nodiscard]] std::uint32_t GetCurrentSessionId();

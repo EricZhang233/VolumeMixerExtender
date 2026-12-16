@@ -24,7 +24,6 @@ extern "C" __declspec(dllexport) int VmexManagerInitialize(wchar_t* error, int c
     try
     {
         vmex::AppOptions options;
-        options.saveConfig = false;
         options.logFile = vmex::log::SessionLogFile(L"manager");
         const auto result = vmex::App::Instance().Initialize(options);
         Copy(result.detail, error, capacity);

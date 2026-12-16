@@ -1,0 +1,23 @@
+productName: VolumeMixerExtender
+productId: VolumeMixerExtender
+mainExecutable: vmex_manager.exe
+publisher: EricSoft
+version:
+  file: payload/vmex_manager.exe
+architecture: x64
+minimumWindowsBuild: 26300
+defaultInstallSubdirectory: '{UserPrograms}\{publisher}\{productName}'
+installDirectoryName: '{productName}'
+tempSubdirectory: '{publisher}\{productName}'
+icon: ico.ico
+allowExtract: false
+defaultKeepData: false
+startupScope: user
+startupMode: checked
+startupExecutable: vmex.exe
+startupArguments: ['-autorun']
+companionExecutables: [vmex.exe]
+requiredPayloadFiles: [vmex_core.dll, vmex_tap.dll, vmex_launcher.dll, xamldiagnostics.dll]
+dataLocations:
+  - type: registry
+    path: 'HKCU\Software\{publisher}\{productName}'

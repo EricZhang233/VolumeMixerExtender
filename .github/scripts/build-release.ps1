@@ -4,6 +4,7 @@ param(
     [string]$PackageDirectory
 )
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
 if ($Tag -cnotmatch '^v\d+\.\d+\.\d+(\.\d+)?$') { throw 'Invalid release tag.' }
 $versionHeader = Get-Content "$PSScriptRoot/../../Version.h" -Raw
 if ($versionHeader -notmatch 'VMEX_VERSION_STRING\s+"([0-9.]+)"') { throw 'Missing version source.' }
@@ -14,50 +15,55 @@ if (-not $PackageDirectory) {
 }
 $packageRoot = [IO.Path]::GetFullPath($PackageDirectory)
 if ((Test-Path -LiteralPath $packageRoot) -and (Get-ChildItem -LiteralPath $packageRoot -Force | Select-Object -First 1)) {
-    throw 'Release package directory must be empty; existing archives cannot be reused.'
+    throw 'Release package directory must be empty.'
 }
-cmake --preset $Preset -DBUILD_TESTING=OFF -DVMEX_BUILD_RECORDING_DRIVER=ON "-DVMEX_PACKAGE_DIR=$packageRoot"
-if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed.' }
-cmake --build "obj/$Preset" --config Release --target package
-if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
-$packageName = "VolumeMixerExtender_$version.zip"
-$packagePath = (Resolve-Path (Join-Path $packageRoot $packageName)).Path
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$archive = [IO.Compression.ZipFile]::OpenRead($packagePath)
+$setupName = "VolumeMixerExtender_Setup_$version.exe"
+$setupPath = Join-Path $packageRoot $setupName
+$esiRepository = 'https://github.com/EricZhang233/EricSoftInstaller.git'
+$esiRevision = '8ff650f8fcbe345c71547ad5b26c95340a313953'
+$workspace = [IO.Directory]::CreateTempSubdirectory('VolumeMixerExtender-ESI-')
 try {
+    $payloadDirectory = Join-Path $workspace.FullName 'payload'
+    cmake --preset $Preset -DBUILD_TESTING=OFF -DVMEX_BUILD_RECORDING_DRIVER=ON "-DVMEX_SETUP_PAYLOAD_DIR=$payloadDirectory"
+    cmake --build "obj/$Preset" --config Release --target vmex_setup_payload
+
     $expected = @('vmex.exe', 'vmex_core.dll', 'vmex_manager.exe',
         'vmex_tap.dll', 'vmex_launcher.dll', 'xamldiagnostics.dll')
-    foreach ($entry in $archive.Entries) {
-        if ($entry.FullName -cnotin $expected) {
-            throw "Unexpected package member $($entry.FullName)."
-        }
-        if ($entry.FullName.Contains('..') -or $entry.FullName.StartsWith('/')) { throw 'Unsafe archive path.' }
+    foreach ($entry in Get-ChildItem -LiteralPath $payloadDirectory -Force) {
+        if ($entry.PSIsContainer -or $entry.Name -cnotin $expected) { throw "Unexpected payload member $($entry.Name)." }
     }
     foreach ($name in $expected) {
-        $entry = @($archive.Entries | Where-Object { $_.FullName -ceq $name })
-        if ($entry.Count -ne 1 -or $entry[0].Length -eq 0) { throw "Missing or empty package member $name." }
-        $built = Get-Item "bin/Release/$name"
-        if (($name.EndsWith('.exe') -or $name.EndsWith('.dll')) -and
-            $name -cne 'xamldiagnostics.dll' -and $built.VersionInfo.ProductVersion -cne $version) { throw "Version mismatch in $name." }
-        $memberStream = $entry[0].Open()
-        $builtStream = $built.OpenRead()
-        $algorithm = [Security.Cryptography.SHA256]::Create()
-        try {
-            $memberHash = [Convert]::ToHexString($algorithm.ComputeHash($memberStream))
-            $builtHash = [Convert]::ToHexString($algorithm.ComputeHash($builtStream))
-            if ($memberHash -cne $builtHash) { throw "Archive differs from fresh build: $name." }
-        } finally {
-            $memberStream.Dispose()
-            $builtStream.Dispose()
-            $algorithm.Dispose()
+        $entry = Get-Item -LiteralPath (Join-Path $payloadDirectory $name)
+        if ($entry.Length -eq 0) { throw "Empty payload member $name." }
+        if ($name -cne 'xamldiagnostics.dll' -and ($entry.VersionInfo.ProductVersion -cne $version -or
+            $entry.VersionInfo.CompanyName -cne 'EricSoft')) {
+            throw "Product version or company mismatch in $name."
         }
+        $memberHash = (Get-FileHash -LiteralPath $entry.FullName -Algorithm SHA256).Hash
+        $builtHash = (Get-FileHash -LiteralPath "bin/Release/$name" -Algorithm SHA256).Hash
+        if ($memberHash -cne $builtHash) { throw "Payload differs from fresh build: $name." }
     }
-} finally { $archive.Dispose() }
-& "$PSScriptRoot/../../Test/DiagnosticsPackageTests.ps1" -Path 'bin/Release/xamldiagnostics.dll'
-& "$PSScriptRoot/../../Test/DriverPackageTests.ps1" -Path 'bin/Release/vmex_core.dll'
-$digest = (Get-FileHash -LiteralPath $packagePath -Algorithm SHA256).Hash
-Write-Output "Built $packageName SHA256=$digest"
+    & "$PSScriptRoot/../../Test/DiagnosticsPackageTests.ps1" -Path 'bin/Release/xamldiagnostics.dll'
+    & "$PSScriptRoot/../../Test/DriverPackageTests.ps1" -Path 'bin/Release/vmex_core.dll'
+
+    $esiSource = Join-Path $workspace.FullName 'esi'
+    git init --quiet $esiSource
+    git -C $esiSource fetch --quiet --depth=1 --no-tags $esiRepository $esiRevision
+    git -C $esiSource checkout --quiet --detach $esiRevision
+
+    Copy-Item -LiteralPath 'installer/installer.yaml', 'ico.ico' -Destination $workspace.FullName
+    & (Join-Path $esiSource 'build-setup.ps1') -Config (Join-Path $workspace.FullName 'installer.yaml') `
+        -PayloadPath $payloadDirectory -DestinationPath $setupPath | Out-Host
+    if ((Get-Item -LiteralPath $setupPath).VersionInfo.ProductVersion -cne $version) { throw 'ESI package version mismatch.' }
+} finally {
+    $workspace.Refresh()
+    if ($workspace.Exists -and $workspace.Parent.FullName -eq [IO.Path]::GetTempPath().TrimEnd('\') -and
+        !($workspace.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $workspace.FullName -Recurse -Force
+    }
+}
+Write-Output "Built $setupName SHA256=$((Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash)"
 if ($env:GITHUB_OUTPUT) {
-    @("version=$version", "package_path=$packagePath", "artifact_name=vmex-release-$version", "package_name=$packageName") |
+    @("version=$version", "setup_path=$setupPath", "artifact_name=vmex-release-$version", "setup_name=$setupName") |
         Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 }

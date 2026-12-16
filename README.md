@@ -47,7 +47,7 @@
 *   🧹 **一键清除重定向**：底栏左格把全部应用恢复为默认设备，同时清除保存的应用音量偏好，恢复到 100%；设备总音量不变。
 *   🪟 **独立管理器**：底栏齿轮打开 WPF 管理器；自定义页与系统页随时切换，管理器关闭即退出。
 *   🚀 **双击即用**：`vmex.exe` 无控制台常驻、自动接入、单实例运行，不开窗口、不驻托盘。
-*   🔄 **静默更新**：后台每 12 小时检查 GitHub 正式版，下载并校验完整更新包后退出接管、替换文件并自动恢复，失败回滚；全程不弹窗，保留用户配置。
+*   🔄 **静默更新**：后台每 12 小时检查 GitHub 正式版，下载并校验 Setup。后台宿主停止接管后，ESI 原地升级并保留用户设置。
 
 ---
 
@@ -62,15 +62,17 @@
 | 操作系统 | Windows 11 26H2（Build 26300）或更高版本，x64 |
 | 运行依赖 | 主进程无额外运行依赖；WPF 管理器使用 Windows 11 自带的 .NET Framework 4.8，不携带运行时 |
 | 管理员权限 | 普通运行不需要；安装或卸载录制模式驱动时单独提权 |
-| 安装 | 不需要，压缩包解压即用 |
+| 安装 | 运行 Setup 安装到当前 Windows 用户 |
 
 ### 三步上手
 
-1. **下载**：从 [Releases](https://github.com/EricZhang233/VolumeMixerExtender/releases) 取最新压缩包，解压到任意目录（路径含中文或空格都可以）。
-2. **运行**：双击 `vmex.exe`。它没有控制台窗口，会在后台常驻并自动接入系统外壳。希望它跟着登录自动就绪，就点自绘页底栏的齿轮，在 **管理器 → 开机启动** 打开开关；也可直接运行 `vmex_manager.exe`。
+1. 从发布页下载并运行 `VolumeMixerExtender_Setup_<版本>.exe`。登录自启默认勾选。 [Releases](https://github.com/EricZhang233/VolumeMixerExtender/releases)
+2. 打开 VolumeMixerExtender 管理器，启动后台宿主。以后可在管理器里切换「开机启动」。
 3. **使用**：按 `Win+A` 打开快速设置，点「选择声音输出」，看到的就是自绘页面。
 
 > 💡 管理器集中提供运行状态、偏好设置、驱动管理和软件更新。
+
+从旧压缩包版切换时，先在旧版管理器关闭自启并停止后台宿主。手动更新或从 Windows「已安装的应用」卸载前，也请先停止后台宿主。
 
 ---
 
@@ -134,10 +136,10 @@
 | **录制模式驱动** | 查询、安装或卸载 VB-CABLE。驱动操作前退出录制模式 |
 | **关于** | 标题栏图标打开版本、开发者与第三方组件来源、许可及支持入口 |
 | **打开日志目录** | 打开本程序日志目录，方便排查问题 |
-| **软件更新** | 检查正式版更新；发现更新后打开对应 Release 页面并将管理器带回前台一次，按钮变为「下载更新」。再次点击下载并校验更新包，校验成功后关闭管理器、停止后台接管、替换文件，再重新启动后台和管理器 |
+| **软件更新** | 检查正式版更新。点击「下载更新」后校验 Setup，关闭管理器并停止后台接管，再由 ESI 原地升级。完成后恢复先前打开的后台和管理器 |
 | **卸载并清理** | 普通确认框确认后停止接管，清除自启、配置、日志、缓存、全部应用重定向和音量偏好，保留程序文件；失败保留窗口与详情供重试 |
 
-日志位于 `%TEMP%\eric\VolumeMixerExtender\log`，使用固定英文诊断文本，不参与界面翻译。日志包含 UTC 时间、级别、模块、进程与线程、调用文件和行号，耗时操作带关联 ID。写盘采用容量 4096 的异步队列、每批最多 256 条；队列满时低优先级记录计数丢弃，警告和错误同步写入独立关键日志。主日志按 5 MB 分卷，启动时清理超过 30 天或总量 100 MB 的旧日志；输出为无 BOM UTF-8，并脱敏 GitHub Token。后台、注入模块、管理器和独立更新器遵循同一日志规则，正常退出时排空待写队列。
+日志位于 `%TEMP%\EricSoft\VolumeMixerExtender\log`，使用固定英文诊断文本，不参与界面翻译。日志包含 UTC 时间、级别、模块、进程与线程、调用文件和行号，耗时操作带关联 ID。写盘采用容量 4096 的异步队列、每批最多 256 条；队列满时低优先级记录计数丢弃，警告和错误同步写入独立关键日志。主日志按 5 MB 分卷，启动时清理超过 30 天或总量 100 MB 的旧日志；输出为无 BOM UTF-8，并脱敏 GitHub Token。后台、注入模块、管理器和独立更新器遵循同一日志规则，正常退出时排空待写队列。
 
 ### 后台常驻
 
@@ -168,10 +170,10 @@ flowchart TB
     GUI --> SVC
     SVC -->|部署并接入| TAP
     TAP -->|页面动作 · 命名管道| SVC
-    SVC --> OS["Windows 音频 API · 注册表 · 启动文件夹"]
+    SVC --> OS["Windows 音频 API · 注册表"]
 ```
 
-*   **实现**：C++20 Core + C# WPF 管理器，由 CMake 统一构建；发布包含 `vmex.exe`、`vmex_manager.exe`、`vmex_core.dll`、`vmex_tap.dll`、`vmex_launcher.dll` 和 `xamldiagnostics.dll`，请完整解压到同一目录。主进程不依赖 WPF。
+*   **实现**：C++20 Core 和 C# WPF 管理器由 CMake 构建。Setup 将 `vmex.exe`、`vmex_manager.exe`、`vmex_core.dll`、`vmex_tap.dll`、`vmex_launcher.dll` 和 `xamldiagnostics.dll` 安装到同一目录。主进程可独立运行。
 *   **单一 Core 原则**：后台宿主与管理器共用业务层，日志统一记录。
 *   **页面即载荷**：界面由注入到系统外壳内的模块渲染，跟随系统浅色/深色主题与强调色，不额外开窗、不驻留托盘。
 *   **动作走本机管道**：页面上的写操作经命名管道交给宿主执行，页面自身不长期持有系统句柄。
@@ -199,7 +201,7 @@ flowchart TB
 <details>
 <summary><b>需要安装吗？会写注册表吗？</b></summary>
 
-普通功能解压即用。开启「开机启动」会在「启动」文件夹创建快捷方式；用户设置（例如「显示驱动名」）写入 `HKCU\Software\EricSoft\VolumeMixerExtender`；日志与图标缓存写入 `%TEMP%\eric\VolumeMixerExtender`。程序从解压目录加载注入组件，接入系统外壳。录制模式的驱动需要单独安装，安装和卸载会请求管理员权限。
+安装器和 Core 共用当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 中的 `VolumeMixerExtender` 自启项。用户设置保存在 `HKCU\Software\EricSoft\VolumeMixerExtender`，日志与图标缓存保存在 `%TEMP%\EricSoft\VolumeMixerExtender`。程序从安装目录加载组件。录制驱动单独安装和卸载，需要管理员权限。
 </details>
 
 <details>
@@ -208,8 +210,7 @@ flowchart TB
 | 内容 | 位置 |
 | :--- | :--- |
 | 用户设置 | `HKCU\Software\EricSoft\VolumeMixerExtender` |
-| 程序配置 | `%LOCALAPPDATA%\VolumeMixerExtender\vmex.ini` |
-| 缓存与日志 | `%TEMP%\eric\VolumeMixerExtender`：日志在 `log\`（一次进程会话一个文件），应用图标缓存在 `icons\`，可随时删除 |
+| 缓存与日志 | `%TEMP%\EricSoft\VolumeMixerExtender`：日志在 `log\`（一次进程会话一个文件），应用图标缓存在 `icons\`，可随时删除 |
 
 逐应用重定向与系统默认设备都由 Windows 自己保存（系统持久默认端点表），程序不另存一份镜像。
 </details>
@@ -217,7 +218,7 @@ flowchart TB
 <details>
 <summary><b>升级怎么升？</b></summary>
 
-先让它退出（**管理器 → 退出程序**），再用新版本包里的文件覆盖原目录，然后重新双击 `vmex.exe`。注入模块活在系统外壳进程里，需要先结束接管才能替换。
+使用管理器里的「软件更新」可原地升级。手动升级时，先在管理器选择「退出程序」，再运行新版 Setup。
 </details>
 
 <details>
@@ -254,11 +255,11 @@ CTest 验证卸载中途失败的保护行为、音频重置部分失败的结�
 
 测试是独立的本地手动流程，根目录执行 `dotnet test` 即自动准备测试产物，完整运行所有 CTest 和发布契约检查，不需要参数或其他入口，不自动提交或推送。普通构建不运行测试，详细范围与报告位置见 [测试说明](Test/README.md)。
 
-发布自动检出对应标签，构建并逐项校验发布包，上传成功后更新说明；任一步失败退回草稿。远端不运行测试套件，测试不作为构建或发布门槛。本地 `output` 只存放构建结果，不需要提交压缩包。预发布满 48 小时后，还需确认软件包存在、对应发布构建和上传流程成功，且没有 `block-release` 问题或 `[no-release]` 标记才会转正。
+发布匹配版本的小写 `v` 标签后，工作流校验载荷，再使用 EricSoftInstaller v1.0.0 构建并上传单个 Setup EXE。上传成功后，`.releasenote.md` 首行写入 Release 标题，第二行起写入正文。失败时 Release 退回草稿。自动转正要求预发布满 48 小时、Setup 齐全、该标签的发布流程成功，且标题和正文均无 `[no-release]`、没有开放的 `block-release` Issue。
 
 欢迎任何形式的贡献——无论是提交 Bug、改进文档，还是提交代码（PR）。
 
-*   发现异常或有功能建议？前往 [Issues](https://github.com/EricZhang233/VolumeMixerExtender/issues) 反馈，附上复现步骤与 `%TEMP%\eric\VolumeMixerExtender\log` 里的日志会更快被处理。
+*   发现异常或有功能建议？前往 [Issues](https://github.com/EricZhang233/VolumeMixerExtender/issues) 反馈，附上复现步骤与 `%TEMP%\EricSoft\VolumeMixerExtender\log` 里的日志会更快被处理。
 *   想参与开发？工程使用 CMake + Visual Studio 构建，后台宿主与管理器共用同一套 Core，改一处即可两端生效。
 
 如果你觉得这个项目对你有帮助，请给它由衷的一颗 ⭐️ **Star**！
@@ -275,5 +276,5 @@ CTest 验证卸载中途失败的保护行为、音频重置部分失败的结�
 本项目以 [GPL-3.0](./LICENSE) 授权。
 
 <div align="center">
-  Made with ❤️ by EricZhang233
+  Developed by EricSoft
 </div>

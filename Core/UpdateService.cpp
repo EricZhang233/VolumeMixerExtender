@@ -29,6 +29,12 @@ namespace vmex::update
         constexpr std::wstring_view kLastCheck = L"UpdateLastCheckUtc";
         constexpr std::wstring_view kDownloadRoot = L"https://github.com/EricZhang233/VolumeMixerExtender/releases/download/";
 
+        std::wstring PackageName(std::wstring_view version, bool installed)
+        {
+            return strings::ToWide(VMEX_PRODUCT_NAME) + (installed ? L"_Setup_" : L"_") +
+                std::wstring(version) + (installed ? L".exe" : L".zip");
+        }
+
         struct Handle final
         {
             HANDLE value = nullptr;
@@ -153,12 +159,12 @@ namespace vmex::update
         return !last || now < last || now - last >= kCheckIntervalSeconds;
     }
 
-    std::optional<Release> SelectRelease(std::wstring_view json, std::wstring_view current)
+    std::optional<Release> SelectRelease(std::wstring_view json, std::wstring_view current, bool installed)
     {
         using namespace winrt::Windows::Data::Json;
-        const auto installed = ParseVersion(current);
-        if (!installed) return {};
-        auto best = *installed;
+        const auto currentVersion = ParseVersion(current);
+        if (!currentVersion) return {};
+        auto best = *currentVersion;
         std::optional<Release> selected;
         for (const auto& item : JsonArray::Parse(winrt::hstring(json)))
         {
@@ -168,7 +174,7 @@ namespace vmex::update
             const auto version = ParseVersion(tag);
             if (!version || *version <= best) continue;
             const std::wstring number = tag.starts_with(L"v") || tag.starts_with(L"V") ? tag.substr(1) : tag;
-            const auto name = strings::ToWide(VMEX_PRODUCT_NAME) + L"_" + number + L".zip";
+            const auto name = PackageName(number, installed);
             for (const auto& entry : release.GetNamedArray(L"assets", JsonArray()))
             {
                 const auto asset = entry.GetObject();
@@ -196,7 +202,8 @@ namespace vmex::update
         {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
             struct Apartment { ~Apartment() { winrt::uninit_apartment(); } } apartment;
-            release = SelectRelease(Fetch(stop), strings::ToWide(VMEX_VERSION_STRING));
+            release = SelectRelease(Fetch(stop), strings::ToWide(VMEX_VERSION_STRING),
+                !platform::GetRegisteredUninstaller().empty());
             const auto result = Status::Ok();
             log::Logger::Instance().WriteFormat(log::Level::Info, L"update", L"Stable release checked target={0}",
                 { release ? release->version : strings::ToWide(VMEX_VERSION_STRING) });
@@ -241,7 +248,7 @@ namespace vmex::update
             struct Apartment { ~Apartment() { winrt::uninit_apartment(); } } apartment;
             if (!ValidDigest(release.digest) || !ParseVersion(release.version) ||
                 release.url != std::wstring(kDownloadRoot) + release.tag + L"/" +
-                    strings::ToWide(VMEX_PRODUCT_NAME) + L"_" + release.version + L".zip")
+                    PackageName(release.version, !platform::GetRegisteredUninstaller().empty()))
                 return Status::Failed(L"update-invalid-release");
             const auto cache = platform::GetCacheDirectory() / L"updater";
             std::filesystem::create_directories(cache);

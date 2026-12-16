@@ -214,20 +214,17 @@ target_link_libraries(vmex PRIVATE vmex_core WindowsApp.lib)
 
 vmex_add_version_resource(vmex "VolumeMixerExtender background host" "vmex" "vmex.exe" VFT_APP "${CMAKE_SOURCE_DIR}/ico.ico")
 
-set(VMEX_PACKAGE_NAME "${VMEX_PRODUCT_NAME}_${VMEX_VERSION}")
-set(VMEX_PACKAGE_DIR "${CMAKE_SOURCE_DIR}/output" CACHE PATH "Release package output directory")
+set(VMEX_SETUP_PAYLOAD_DIR "${CMAKE_BINARY_DIR}/setup-payload/$<CONFIG>" CACHE STRING "Setup payload staging directory")
 
-add_custom_target(package ALL
-    COMMAND "${CMAKE_COMMAND}"
-        "-DVMEX_PACKAGE_DIR=${VMEX_PACKAGE_DIR}"
-        "-DVMEX_PACKAGE_NAME=${VMEX_PACKAGE_NAME}"
-        "-DVMEX_EXECUTABLE=$<TARGET_FILE:vmex>"
-        "-DVMEX_CORE_DLL=$<TARGET_FILE:vmex_core>"
-        "-DVMEX_MANAGER_EXECUTABLE=${VMEX_MANAGER_EXECUTABLE}"
-        "-DVMEX_TAP_DLL=$<TARGET_FILE:vmex_tap>"
-        "-DVMEX_LAUNCHER_DLL=$<TARGET_FILE:vmex_launcher>"
-        "-DVMEX_DIAGNOSTICS_DLL=${VMEX_DIAGNOSTICS_DLL}"
-        "-DVMEX_CONFIG=$<CONFIG>"
-        -P "${CMAKE_SOURCE_DIR}/cmake/Package.cmake"
+add_custom_target(vmex_setup_payload
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${VMEX_SETUP_PAYLOAD_DIR}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "$<TARGET_FILE:vmex>"
+        "$<TARGET_FILE:vmex_core>"
+        "${VMEX_MANAGER_EXECUTABLE}"
+        "$<TARGET_FILE:vmex_tap>"
+        "$<TARGET_FILE:vmex_launcher>"
+        "${VMEX_DIAGNOSTICS_DLL}"
+        "${VMEX_SETUP_PAYLOAD_DIR}"
     DEPENDS vmex vmex_manager vmex_launcher vmex_tap
     VERBATIM)
