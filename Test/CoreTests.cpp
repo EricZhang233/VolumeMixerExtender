@@ -589,6 +589,55 @@ namespace
         Require(switchedOutput.defaultRender == L"R2" && switchedOutput.render.front().id == L"R2",
             "A physical default in the new snapshot must take precedence over the previous selection");
         Require(!CanReuseVolumeRows(before, twoOutputs), "Device membership changes must rebuild endpoint controls");
+        const auto pinned = [](std::wstring_view id) { return id == L"R1" || id == L"R3" || id == L"M1" || id == L"M2"; };
+        DeviceSnapshot bottomPinned;
+        bottomPinned.render = { { L"R1" }, { L"R2" }, { L"R3" }, { L"R4" } };
+        bottomPinned.capture = { { L"M1" }, { L"M2" }, { L"M3" } };
+        bottomPinned.render[0].isDefault = true;
+        bottomPinned.capture[1].isDefault = true;
+        SelectVisibleDefaults(bottomPinned, {}, {}, pinned);
+        Require(bottomPinned.render[0].id == L"R2" && bottomPinned.render[1].id == L"R4" &&
+            bottomPinned.render[2].id == L"R1" && bottomPinned.render[3].id == L"R3" &&
+            bottomPinned.render[2].isDefault && bottomPinned.defaultRender == L"R1",
+            "Multiple pinned outputs must stay at the bottom even when one is selected");
+        Require(bottomPinned.capture[0].id == L"M3" && bottomPinned.capture[1].id == L"M1" &&
+            bottomPinned.capture[2].id == L"M2" && bottomPinned.capture[2].isDefault && bottomPinned.defaultCapture == L"M2",
+            "Pinned inputs must keep their order and remain selectable");
+        auto enumerated = bottomPinned;
+        enumerated.capture.insert(enumerated.capture.begin() + 1, vmex::audio::DeviceInfo{ L"M4" });
+        auto displayed = enumerated;
+        PrioritizeMonitor(displayed.render, L"R4", pinned);
+        PrioritizeMonitor(displayed.capture, L"M4", pinned);
+        PrioritizeMonitor(enumerated.render, L"R3", pinned);
+        PrioritizeMonitor(enumerated.capture, L"M1", pinned);
+        auto pinnedSelection = enumerated;
+        SelectVisibleDefaults(pinnedSelection, displayed, {}, pinned, &displayed);
+        Require(pinnedSelection.render[0].id == L"R4" && pinnedSelection.render[1].id == L"R2" &&
+            pinnedSelection.render[2].id == L"R1" && pinnedSelection.render[3].id == L"R3" &&
+            pinnedSelection.render[3].isDefault && pinnedSelection.defaultRender == L"R3",
+            "Selecting a pinned output must preserve the whole open list, including the previous default");
+        Require(pinnedSelection.capture[0].id == L"M4" && pinnedSelection.capture[1].id == L"M3" &&
+            pinnedSelection.capture[2].id == L"M1" && pinnedSelection.capture[3].id == L"M2" &&
+            pinnedSelection.capture[2].isDefault && pinnedSelection.defaultCapture == L"M1",
+            "Selecting a pinned input must preserve the whole open capture list");
+        auto refreshed = enumerated;
+        SelectVisibleDefaults(refreshed, pinnedSelection, {}, pinned, &pinnedSelection);
+        Require(SameVolumeRows(pinnedSelection, refreshed),
+            "Subsequent endpoint notifications must not restore the enumeration order");
+        auto reopened = enumerated;
+        SelectVisibleDefaults(reopened, pinnedSelection, {}, pinned);
+        Require(reopened.render.front().id == L"R2" && reopened.capture.front().id == L"M3",
+            "A newly opened panel may use the normal initial order");
+        auto changedMonitor = bottomPinned;
+        changedMonitor.recordingMode = true;
+        SelectVisibleDefaults(changedMonitor, bottomPinned, L"R3", pinned);
+        Require(changedMonitor.render[2].id == L"R1" && changedMonitor.render[3].id == L"R3" &&
+            changedMonitor.render[3].isDefault && changedMonitor.defaultRender == L"R3",
+            "Selecting a different pinned monitor must not move either pinned output");
+        const auto stillPinned = [](std::wstring_view id) { return id == L"R1"; };
+        SelectVisibleDefaults(changedMonitor, bottomPinned, L"R3", stillPinned);
+        Require(changedMonitor.render.front().id == L"R3" && changedMonitor.render.back().id == L"R1",
+            "Unpinning the selected output must restore normal priority without unpinning other devices");
         vmex::presentation::PendingSelection<bool> toggle;
         Require(!toggle.Take(100), "Idle polling must not manufacture a toggle action");
         toggle.Queue(true, 100);

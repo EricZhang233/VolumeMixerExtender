@@ -40,7 +40,7 @@ check('draft recovery covers every release stage without a test dependency', () 
 check('release build disables testing and retains package verification', () => {
   const build = read('.github/scripts/build-release.ps1');
   assert.match(build, /-DBUILD_TESTING=OFF/);
-  assert.match(build, /--config Release --target vmex_setup_payload/);
+  assert.match(build, /--config Release --clean-first --target vmex_setup_payload/);
   assert.match(build, /Payload differs from fresh build/);
   assert.match(build, /DiagnosticsPackageTests\.ps1/);
   assert.match(build, /DriverPackageTests\.ps1/);

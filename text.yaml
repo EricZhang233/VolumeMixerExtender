@@ -132,6 +132,9 @@ page.app.hide: 隐藏
 page.app.unhide: 取消隐藏
 page.app.visibilityFailed: 无法保存会话显示设置
 page.device.defaultSuffix: "  (默认)"
+page.device.pinBottom: 置底
+page.device.unpinBottom: 取消置底
+page.device.pinBottomFailed: 无法保存设备置底设置
 page.device.icon.change: 更换设备图标
 page.device.icon.saveFailed: 无法保存设备图标
 page.device.icon.recommended: 系统推荐：{0}

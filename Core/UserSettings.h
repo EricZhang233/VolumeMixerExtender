@@ -26,5 +26,8 @@ namespace vmex::settings
     [[nodiscard]] audio::DeviceIcon ReadDeviceIcon(std::wstring_view endpointId);
     bool WriteDeviceIcon(std::wstring_view endpointId, audio::DeviceIcon icon);
 
+    [[nodiscard]] bool IsEndpointBottomPinned(std::wstring_view endpointId);
+    bool SetEndpointBottomPinned(std::wstring_view endpointId, bool pinned);
+
     bool RemoveAll();
 }

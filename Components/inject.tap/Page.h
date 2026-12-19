@@ -194,6 +194,7 @@ namespace vmex::tap::page
         PGXC::ListView renderRows{nullptr};
         PGXC::ListView captureRows{nullptr};
         std::vector<PGXC::Button> endpointIcons;
+        std::vector<PGXC::Button> endpointBottomButtons;
         std::optional<EndpointIconPicker> endpointIconPicker;
         PGXC::StackPanel appRows{nullptr};
         std::map<std::wstring, AppRowMotion> appRowMotions;
@@ -718,6 +719,27 @@ namespace vmex::tap::page
         PGXAU::AutomationProperties::SetName(button, label);
     }
 
+    inline void SetEditIconButtonState(PGXC::Button const& button, const wchar_t* glyph, bool active,
+                                       std::wstring_view label)
+    {
+        PGXC::Border content;
+        content.Width(32);
+        content.Height(28);
+        content.CornerRadius(PGX::CornerRadiusHelper::FromUniformRadius(5));
+        if (active)
+        {
+            const auto fill = AccentBrush();
+            fill.Opacity(0.25);
+            content.Background(fill);
+        }
+        const auto icon = Glyph(glyph, 20);
+        icon.Margin(PGX::ThicknessHelper::FromUniformLength(0));
+        icon.HorizontalAlignment(PGX::HorizontalAlignment::Center);
+        content.Child(icon);
+        button.Content(content);
+        SetButtonLabel(button, label);
+    }
+
     struct EndpointIconOption final
     {
         const wchar_t* glyph;
@@ -894,6 +916,37 @@ namespace vmex::tap::page
         context->endpointIconPicker.emplace(EndpointIconPicker{ anchor, row, name, controls, picker, selectedOutline });
     }
 
+    inline void SetEndpointBottomButtonState(PGXC::Button const& button, bool pinned)
+    {
+        SetEditIconButtonState(button, L"\xE74B", pinned, pinned ? L"page.device.unpinBottom" : L"page.device.pinBottom");
+    }
+
+    inline PGXC::Button MakeEndpointBottomButton(ContextPtr const& context, const std::wstring& deviceId)
+    {
+        const auto button = BareButton(L"");
+        button.MinWidth(0);
+        button.Padding(PGX::ThicknessHelper::FromUniformLength(0));
+        button.Visibility(context->editing ? PGX::Visibility::Visible : PGX::Visibility::Collapsed);
+        SetEndpointBottomButtonState(button, settings::IsEndpointBottomPinned(deviceId));
+        button.Click([weak = std::weak_ptr<Context>(context), deviceId](PGF::IInspectable const& sender, auto const&)
+        {
+            const auto live = weak.lock();
+            if (!live || !live->active || !live->editing || live->updatingPage || Settings().page != 0) return;
+            const auto button = sender.as<PGXC::Button>();
+            const bool pinned = !settings::IsEndpointBottomPinned(deviceId);
+            if (!settings::SetEndpointBottomPinned(deviceId, pinned))
+            {
+                SetButtonLabel(button, L"page.device.pinBottomFailed");
+                return;
+            }
+            CloseEndpointIconPicker(live);
+            SetEndpointBottomButtonState(button, pinned);
+            ScheduleEnvironmentRefresh(live);
+        });
+        context->endpointBottomButtons.push_back(button);
+        return button;
+    }
+
     inline PGXC::Grid MakeEndpointRow(ContextPtr const& context, const audio::DeviceInfo& device)
     {
         float level = 0.0f;
@@ -933,6 +986,7 @@ namespace vmex::tap::page
         PGXC::StackPanel trailing;
         trailing.Orientation(PGXC::Orientation::Horizontal);
         trailing.VerticalAlignment(PGX::VerticalAlignment::Center);
+        trailing.Children().Append(MakeEndpointBottomButton(context, deviceId));
 
         PGXC::Button mute = MakeMuteButton(muted);
         ContextPtr weakContext = context;
@@ -1612,22 +1666,8 @@ namespace vmex::tap::page
 
     inline void SetVisibilityButtonState(PGXC::Button const& button, bool hidden)
     {
-        PGXC::Border content;
-        content.Width(32);
-        content.Height(28);
-        content.CornerRadius(PGX::CornerRadiusHelper::FromUniformRadius(5));
-        if (hidden)
-        {
-            const auto fill = AccentBrush();
-            fill.Opacity(0.25);
-            content.Background(fill);
-        }
-        const auto eye = Glyph(hidden ? L"\xED1A" : L"\xE7B3", 20);
-        eye.Margin(PGX::ThicknessHelper::FromUniformLength(0));
-        eye.HorizontalAlignment(PGX::HorizontalAlignment::Center);
-        content.Child(eye);
-        button.Content(content);
-        SetButtonLabel(button, hidden ? L"page.app.unhide" : L"page.app.hide");
+        SetEditIconButtonState(button, hidden ? L"\xED1A" : L"\xE7B3", hidden,
+            hidden ? L"page.app.unhide" : L"page.app.hide");
     }
 
     inline PGXC::Button MakeVisibilityButton(ContextPtr const& context, const audio::AppSessionInfo& session, bool hidden)
@@ -2154,6 +2194,7 @@ namespace vmex::tap::page
     {
         CloseEndpointIconPicker(context);
         context->endpointIcons.clear();
+        context->endpointBottomButtons.clear();
         ++context->meterGeneration;
         context->meterRendering.reset();
         context->endpointMeters.clear();
@@ -2314,6 +2355,8 @@ namespace vmex::tap::page
             live->editing = !live->editing;
             CloseEndpointIconPicker(live);
             for (const auto& icon : live->endpointIcons) SetEndpointIconEditing(icon, live->editing);
+            for (const auto& button : live->endpointBottomButtons)
+                button.Visibility(live->editing ? PGX::Visibility::Visible : PGX::Visibility::Collapsed);
             ReleaseRowWork(live, true);
             UpdateAppRows(live);
             StartMeterUpdates(live);
@@ -2381,7 +2424,8 @@ namespace vmex::tap::page
         data.showDriverName = Settings().showDriverName;
         if (!outputs || !routes || !inputs) return false;
         const auto& previous = *context->data;
-        presentation::SelectVisibleDefaults(data, previous, Settings().listenEndpoint);
+        const auto* displayed = context->renderedDevices ? &*context->renderedDevices : nullptr;
+        presentation::SelectVisibleDefaults(data, previous, Settings().listenEndpoint, settings::IsEndpointBottomPinned, displayed);
         data.appsEndpoint = data.defaultRender;
         if (data.recordingMode)
         {

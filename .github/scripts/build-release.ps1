@@ -25,7 +25,7 @@ $workspace = [IO.Directory]::CreateTempSubdirectory('VolumeMixerExtender-ESI-')
 try {
     $payloadDirectory = Join-Path $workspace.FullName 'payload'
     cmake --preset $Preset -DBUILD_TESTING=OFF -DVMEX_BUILD_RECORDING_DRIVER=ON "-DVMEX_SETUP_PAYLOAD_DIR=$payloadDirectory"
-    cmake --build "obj/$Preset" --config Release --target vmex_setup_payload
+    cmake --build "obj/$Preset" --config Release --clean-first --target vmex_setup_payload
 
     $expected = @('vmex.exe', 'vmex_core.dll', 'vmex_manager.exe',
         'vmex_tap.dll', 'vmex_launcher.dll', 'xamldiagnostics.dll')

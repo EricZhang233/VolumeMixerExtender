@@ -101,11 +101,30 @@ namespace vmex::presentation
         std::uint64_t m_due = 0;
     };
 
-    inline void PrioritizeMonitor(std::vector<audio::DeviceInfo>& devices, std::wstring_view monitor)
+    using EndpointBottomPreference = bool (*)(std::wstring_view);
+
+    inline void PrioritizeMonitor(std::vector<audio::DeviceInfo>& devices, std::wstring_view monitor,
+                                  EndpointBottomPreference isBottomPinned = nullptr,
+                                  const std::vector<audio::DeviceInfo>* displayed = nullptr)
     {
+        const bool selectedIsPinned = isBottomPinned && isBottomPinned(monitor);
         for (auto& device : devices) device.isDefault = device.id == monitor;
-        std::stable_sort(devices.begin(), devices.end(), [](const auto& left, const auto& right)
-            { return left.isDefault && !right.isDefault; });
+        if (selectedIsPinned && displayed)
+        {
+            auto position = devices.begin();
+            for (const auto& row : *displayed)
+            {
+                const auto found = std::find_if(position, devices.end(), [&](const auto& device) { return device.id == row.id; });
+                if (found == devices.end()) continue;
+                std::rotate(position, found, found + 1);
+                ++position;
+            }
+        }
+
+        const auto bottom = isBottomPinned ? std::stable_partition(devices.begin(), devices.end(),
+            [isBottomPinned](const auto& device) { return !isBottomPinned(device.id); }) : devices.end();
+        if (!selectedIsPinned)
+            std::stable_partition(devices.begin(), bottom, [](const auto& device) { return device.isDefault; });
     }
 
     inline bool SameDeviceControl(const audio::DeviceInfo& left, const audio::DeviceInfo& right)
@@ -133,12 +152,16 @@ namespace vmex::presentation
         bool showDriverName = true;
     };
 
-    inline void SelectVisibleDefaults(DeviceSnapshot& snapshot, const DeviceSnapshot& previous, std::wstring_view monitor)
+    inline void SelectVisibleDefaults(DeviceSnapshot& snapshot, const DeviceSnapshot& previous,
+                                      std::wstring_view monitor, EndpointBottomPreference isBottomPinned = nullptr,
+                                      const DeviceSnapshot* displayed = nullptr)
     {
-        const auto select = [](std::vector<audio::DeviceInfo>& devices, std::wstring_view preferred)
+        const auto select = [isBottomPinned](std::vector<audio::DeviceInfo>& devices, std::wstring_view preferred,
+                                            const std::vector<audio::DeviceInfo>* displayedRows)
         {
-            PrioritizeMonitor(devices, preferred);
-            return !devices.empty() && devices.front().isDefault ? devices.front().id : std::wstring{};
+            PrioritizeMonitor(devices, preferred, isBottomPinned, displayedRows);
+            const auto selected = std::find_if(devices.begin(), devices.end(), [](const auto& device) { return device.isDefault; });
+            return selected != devices.end() ? selected->id : std::wstring{};
         };
         const auto current = [](const std::vector<audio::DeviceInfo>& devices, std::wstring_view fallback)
         {
@@ -146,8 +169,10 @@ namespace vmex::presentation
             return found != devices.end() ? std::wstring_view(found->id) : fallback;
         };
         snapshot.defaultRender = select(snapshot.render,
-            snapshot.recordingMode ? monitor : current(snapshot.render, previous.defaultRender));
-        snapshot.defaultCapture = select(snapshot.capture, current(snapshot.capture, previous.defaultCapture));
+            snapshot.recordingMode ? monitor : current(snapshot.render, previous.defaultRender),
+            displayed ? &displayed->render : nullptr);
+        snapshot.defaultCapture = select(snapshot.capture, current(snapshot.capture, previous.defaultCapture),
+            displayed ? &displayed->capture : nullptr);
     }
 
     inline bool SameVolumeRows(const DeviceSnapshot& left, const DeviceSnapshot& right)

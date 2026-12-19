@@ -13,6 +13,7 @@ namespace vmex::settings
         constexpr std::wstring_view kChannel = L"settings";
         const std::wstring kHiddenSessionsKey = std::wstring(kRootKey) + L"\\HiddenAudioSessions";
         const std::wstring kDeviceIconsKey = std::wstring(kRootKey) + L"\\DeviceIcons";
+        const std::wstring kBottomPinnedEndpointsKey = std::wstring(kRootKey) + L"\\BottomPinnedEndpoints";
 
         std::wstring SessionVisibilityValueName(std::wstring_view appKey, std::wstring_view instanceId)
         {
@@ -159,6 +160,24 @@ namespace vmex::settings
             !WriteRaw(endpointId, REG_DWORD, &value, sizeof(value), kDeviceIconsKey)) return false;
         log::Logger::Instance().WriteFormat(log::Level::Debug, kChannel,
             L"Device icon preference saved selection={0}", { std::to_wstring(value) });
+        return true;
+    }
+
+    bool IsEndpointBottomPinned(std::wstring_view endpointId)
+    {
+        DWORD value = 0;
+        DWORD bytes = sizeof(value);
+        return !endpointId.empty() &&
+            ReadRaw(endpointId, RRF_RT_REG_DWORD, &value, &bytes, kBottomPinnedEndpointsKey) && value != 0;
+    }
+
+    bool SetEndpointBottomPinned(std::wstring_view endpointId, bool pinned)
+    {
+        const DWORD value = pinned ? 1u : 0u;
+        if (endpointId.empty() || !WriteRaw(endpointId, REG_DWORD, &value, sizeof(value), kBottomPinnedEndpointsKey))
+            return false;
+        log::Logger::Instance().WriteFormat(log::Level::Debug, kChannel,
+            L"Endpoint bottom pin preference saved enabled={0}", { std::to_wstring(value) });
         return true;
     }
 
