@@ -143,7 +143,7 @@ namespace vmex::management
             for (int attempt = 0; attempt < 100; ++attempt)
             {
                 inject::State state;
-                if (App::Instance().Injection().QueryState(state) && state.tapLoaded) return Status::Ok();
+                if (App::Instance().Injection().QueryState(state) && state.tapReady) return Status::Ok();
                 ::Sleep(100);
             }
             return Status::Failed(App::Instance().Text().Resolve(L"manager.panel.pending"));
@@ -196,10 +196,10 @@ namespace vmex::management
             result.responsive = true;
             result.processId = pid;
         }
-        if (App::Instance().IsReady())
+        if (result.responsive && App::Instance().IsReady())
         {
             inject::State state;
-            if (App::Instance().Injection().QueryState(state)) result.injected = state.tapLoaded;
+            if (App::Instance().Injection().QueryState(state)) result.injected = state.tapReady;
         }
         result.autostart = autostart::AutostartEntry::IsEnabled();
         result.showDriverName = settings::ReadBool(settings::kShowDriverName, true);

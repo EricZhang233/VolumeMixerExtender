@@ -17,6 +17,7 @@ namespace vmex::inject
     {
         constexpr std::wstring_view kChannel = L"inject";
         constexpr wchar_t kTargetProcessExe[] = L"ShellHost.exe";
+        constexpr wchar_t kQuickActionsModule[] = L"QuickActionsDataModel.dll";
         constexpr wchar_t kKernelModule[] = L"kernel32.dll";
         constexpr unsigned long kTapProbeIntervalMs = 100;
 
@@ -61,19 +62,21 @@ namespace vmex::inject
             return FindRemoteModule(processId, moduleName.c_str()).base != nullptr;
         }
 
-        bool WaitForModule(std::uint32_t processId, const std::wstring& moduleName, std::uint32_t timeoutMs)
+        bool IsTapReady(std::uint32_t processId)
+        {
+            const HANDLE event = ::OpenEventW(SYNCHRONIZE, FALSE, TapReadyEventName(processId).c_str());
+            if (event == nullptr) return false;
+
+            const bool ready = ::WaitForSingleObject(event, 0) == WAIT_OBJECT_0;
+            ::CloseHandle(event);
+            return ready;
+        }
+
+        void WaitForTapReady(std::uint32_t processId, std::uint32_t timeoutMs)
         {
             const ULONGLONG deadline = ::GetTickCount64() + timeoutMs;
-            for (;;)
+            while (::GetTickCount64() < deadline && !IsTapReady(processId))
             {
-                if (IsModuleLoaded(processId, moduleName))
-                {
-                    return true;
-                }
-                if (::GetTickCount64() >= deadline)
-                {
-                    return false;
-                }
                 ::Sleep(kTapProbeIntervalMs);
             }
         }
@@ -88,6 +91,7 @@ namespace vmex::inject
 
             const std::uint32_t sessionId = platform::GetCurrentSessionId();
             std::optional<TargetProcess> found;
+            unsigned candidates = 0;
 
             PROCESSENTRY32W entry{};
             entry.dwSize = sizeof(entry);
@@ -109,13 +113,28 @@ namespace vmex::inject
                     TargetProcess target;
                     target.processId = entry.th32ProcessID;
                     target.imageName = entry.szExeFile;
+                    ++candidates;
+                    if (FindRemoteModule(target.processId, kQuickActionsModule).base != nullptr)
+                    {
+                        ::CloseHandle(snapshot);
+                        return target;
+                    }
                     found = target;
-                    break;
                 } while (::Process32NextW(snapshot, &entry) != FALSE);
             }
 
             ::CloseHandle(snapshot);
-            return found;
+            return candidates == 1 ? found : std::nullopt;
+        }
+
+        State ReadState(const TargetProcess& target)
+        {
+            State state;
+            state.target = target;
+            state.launcherLoaded = IsModuleLoaded(target.processId, std::wstring(kLauncherDllName));
+            state.tapLoaded = IsModuleLoaded(target.processId, std::wstring(kTapDllName));
+            state.tapReady = state.tapLoaded && IsTapReady(target.processId);
+            return state;
         }
 
         Status InjectInto(std::uint32_t processId, const std::filesystem::path& module, std::uint32_t timeoutMs, void*& remoteModule)
@@ -211,7 +230,7 @@ namespace vmex::inject
                 const auto found = FindShellHost();
                 if (!found.has_value())
                 {
-                    log::Logger::Instance().Write(log::Level::Warn, kChannel, L"ShellHost missing in current session; waiting");
+                    log::Logger::Instance().Write(log::Level::Debug, kChannel, L"Quick Settings host not identified in current session; waiting");
                     target = {};
                     return Status::Failed(L"target-missing");
                 }
@@ -248,7 +267,8 @@ namespace vmex::inject
 
                 const std::wstring tapName(kTapDllName);
 
-                if (IsModuleLoaded(target.processId, tapName))
+                state = ReadState(target);
+                if (state.tapLoaded || state.launcherLoaded)
                 {
                     const RemoteModule loaded = FindRemoteModule(target.processId, tapName.c_str());
                     if (!loaded.path.empty() &&
@@ -260,18 +280,15 @@ namespace vmex::inject
                             L"Stale TAP loaded; ShellHost restart required loaded={0} current={1}",
                             { loaded.path, options.tapModule.wstring() });
                     }
-                    else
+                    else if (state.tapReady)
                     {
                         log::Logger::Instance().WriteFormat(
                             log::Level::Info,
                             kChannel,
-                            L"TAP already loaded; injection skipped pid={0}",
+                            L"TAP already subscribed pid={0}",
                             { std::to_wstring(target.processId) });
                     }
 
-                    state.target = target;
-                    state.launcherLoaded = IsModuleLoaded(target.processId, std::wstring(kLauncherDllName));
-                    state.tapLoaded = true;
                     return Status::Ok();
                 }
 
@@ -316,16 +333,14 @@ namespace vmex::inject
                     return status;
                 }
 
-                const bool tapLoaded = WaitForModule(target.processId, tapName, options.timeoutMs);
+                WaitForTapReady(target.processId, options.timeoutMs);
+                state = ReadState(target);
                 log::Logger::Instance().WriteFormat(
-                    tapLoaded ? log::Level::Info : log::Level::Warn,
+                    state.tapReady ? log::Level::Info : log::Level::Warn,
                     kChannel,
-                    tapLoaded ? L"TAP ready pid={0}" : L"TAP readiness timed out pid={0}",
+                    state.tapReady ? L"TAP subscribed to the visual tree pid={0}" : L"TAP visual tree subscription timed out pid={0}",
                     { std::to_wstring(target.processId) });
 
-                state.target = target;
-                state.launcherLoaded = true;
-                state.tapLoaded = tapLoaded;
                 ++state.injectionCount;
                 return Status::Ok();
             }
@@ -340,9 +355,7 @@ namespace vmex::inject
                     return Status::Ok();
                 }
 
-                state.target = *found;
-                state.launcherLoaded = IsModuleLoaded(found->processId, std::wstring(kLauncherDllName));
-                state.tapLoaded = IsModuleLoaded(found->processId, std::wstring(kTapDllName));
+                state = ReadState(*found);
                 return Status::Ok();
             }
         };

@@ -88,6 +88,11 @@ namespace vmex::tap
     class Tap final : public IVisualTreeServiceCallback, public IObjectWithSite
     {
     public:
+        ~Tap()
+        {
+            if (m_readyEvent) ::CloseHandle(m_readyEvent);
+        }
+
         HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
         {
             if (ppv == nullptr) return E_POINTER;
@@ -127,13 +132,19 @@ namespace vmex::tap
 
         HRESULT STDMETHODCALLTYPE SetSite(IUnknown* site) override
         {
+            if (m_readyEvent)
+            {
+                ::CloseHandle(m_readyEvent);
+                m_readyEvent = nullptr;
+            }
+            m_vts = nullptr;
+            m_diag = nullptr;
+
             log::Logger::Instance().Write(log::Level::Info, kChannel,
                 site == nullptr ? L"SetSite detached" : L"SetSite attached");
 
             if (site == nullptr)
             {
-                m_diag = nullptr;
-                m_vts = nullptr;
                 return S_OK;
             }
 
@@ -152,9 +163,19 @@ namespace vmex::tap
             }
 
             const HRESULT hr = m_vts->AdviseVisualTreeChange(this);
-            log::Logger::Instance().WriteFormat(log::Level::Info, kChannel,
+            log::Logger::Instance().WriteFormat(SUCCEEDED(hr) ? log::Level::Info : log::Level::Warn, kChannel,
                 L"Visual tree subscription completed {0}", { L"hr=" + std::to_wstring(static_cast<long>(hr)) });
-            return S_OK;
+            if (FAILED(hr)) return hr;
+
+            m_readyEvent = ::CreateEventW(nullptr, TRUE, TRUE,
+                inject::TapReadyEventName(::GetCurrentProcessId()).c_str());
+            if (!m_readyEvent)
+            {
+                const auto error = ::GetLastError();
+                log::Logger::Instance().WriteFormat(log::Level::Warn, kChannel,
+                    L"TAP readiness event creation failed error={0}", { std::to_wstring(error) });
+            }
+            return hr;
         }
 
         HRESULT STDMETHODCALLTYPE GetSite(REFIID riid, void** ppvSite) override
@@ -274,6 +295,7 @@ namespace vmex::tap
         }
 
         long m_ref = 1;
+        HANDLE m_readyEvent = nullptr;
         winrt::com_ptr<IXamlDiagnostics> m_diag;
         winrt::com_ptr<IVisualTreeService> m_vts;
         winrt::Windows::UI::Xaml::FrameworkElement m_footer{nullptr};

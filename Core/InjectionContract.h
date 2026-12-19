@@ -25,6 +25,11 @@ namespace vmex::inject
         return L"\\\\.\\pipe\\VmExt.Tap.S" + std::to_wstring(sessionId);
     }
 
+    [[nodiscard]] inline std::wstring TapReadyEventName(unsigned long processId)
+    {
+        return L"Local\\VmExt.TapReady.P" + std::to_wstring(processId);
+    }
+
     [[nodiscard]] inline std::wstring HostMutexName(unsigned long sessionId)
     {
         return L"Local\\VmExt.Host.S" + std::to_wstring(sessionId);

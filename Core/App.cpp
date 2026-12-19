@@ -375,7 +375,7 @@ namespace vmex
         {
             return injected;
         }
-        if (!state.tapLoaded)
+        if (!state.tapReady)
         {
             return Status::Failed(L"tap-not-ready");
         }

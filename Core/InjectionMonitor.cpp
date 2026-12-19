@@ -97,15 +97,15 @@ namespace vmex::inject
             State current;
             const auto query = m_service.QueryState(current);
 
-            if (query.IsOk() && current.target.processId != 0 && current.tapLoaded)
+            if (query.IsOk() && (current.launcherLoaded || current.tapLoaded))
             {
-                Record(current, Status::Ok());
+                Record(current, current.tapReady ? Status::Ok() : Status::Failed(L"tap-not-ready"));
             }
             else
             {
                 State injected;
                 const auto status = m_service.Inject(m_options, injected);
-                Record(status.IsOk() ? injected : State{}, status);
+                Record(injected, status.IsOk() && !injected.tapReady ? Status::Failed(L"tap-not-ready") : status);
             }
 
             if (m_stopEvent != nullptr)

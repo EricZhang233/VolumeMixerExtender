@@ -25,6 +25,7 @@ namespace vmex::inject
         TargetProcess target;
         bool launcherLoaded = false;
         bool tapLoaded = false;
+        bool tapReady = false;
         std::uint32_t injectionCount = 0;
     };
 
