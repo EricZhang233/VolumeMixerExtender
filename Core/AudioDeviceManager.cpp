@@ -79,20 +79,45 @@ namespace vmex::audio
             return info;
         }
 
+        struct SessionApartment final
+        {
+            SessionApartment() { ::CoIncrementMTAUsage(&cookie); }
+            ~SessionApartment() { if (cookie) ::CoDecrementMTAUsage(cookie); }
+            CO_MTA_USAGE_COOKIE cookie = nullptr;
+        };
+
+        template<class T>
+        void ResolveSessionInterface(detail::Ptr<IAgileReference>& reference, detail::Ptr<T>& target)
+        {
+            if (!reference) return;
+            reference->Resolve(__uuidof(T), target.putv());
+            reference.reset();
+        }
+
         class AudioSessionHandle final : public IAudioSessionHandle
         {
         public:
             AudioSessionHandle(std::wstring deviceId, std::wstring instanceId, std::uint32_t processId,
                                bool systemSounds, detail::Ptr<ISimpleAudioVolume> volume,
-                               detail::Ptr<IAudioMeterInformation> meter, SessionFollowMode followMode)
+                               detail::Ptr<IAudioMeterInformation> meter, SessionFollowMode followMode,
+                               const std::shared_ptr<SessionApartment>& apartment)
                 : m_deviceId(std::move(deviceId))
                 , m_instanceId(std::move(instanceId))
                 , m_processId(processId)
                 , m_systemSounds(systemSounds)
-                , m_volume(std::move(volume))
-                , m_meter(std::move(meter))
+                , m_apartment(apartment)
                 , m_followMode(followMode)
             {
+                if (!m_apartment)
+                {
+                    m_volume = std::move(volume);
+                    m_meter = std::move(meter);
+                    return;
+                }
+                if (volume) ::RoGetAgileReference(AGILEREFERENCE_DEFAULT, __uuidof(ISimpleAudioVolume),
+                    volume.get(), m_marshaledVolume.put());
+                if (meter) ::RoGetAgileReference(AGILEREFERENCE_DEFAULT, __uuidof(IAudioMeterInformation),
+                    meter.get(), m_marshaledMeter.put());
             }
 
             [[nodiscard]] std::wstring_view InstanceId() const noexcept override { return m_instanceId; }
@@ -112,6 +137,8 @@ namespace vmex::audio
 
                 m_deviceId.assign(deviceId);
                 m_instanceId.assign(instanceId);
+                m_marshaledVolume.reset();
+                m_marshaledMeter.reset();
                 m_volume.reset();
                 m_meter.reset();
                 return Status::Ok();
@@ -121,6 +148,7 @@ namespace vmex::audio
             {
                 volume = 0.0f;
                 muted = false;
+                ResolveSessionInterface(m_marshaledVolume, m_volume);
 
                 if (!m_volume || FAILED(m_volume->GetMasterVolume(&volume)))
                 {
@@ -141,6 +169,7 @@ namespace vmex::audio
                     return Status::InvalidArguments(L"SetVolume: level must be within 0..1");
                 }
 
+                ResolveSessionInterface(m_marshaledVolume, m_volume);
                 if (m_volume && SUCCEEDED(m_volume->SetMasterVolume(level, nullptr))) return Status::Ok();
                 if (Reacquire() && SUCCEEDED(m_volume->SetMasterVolume(level, nullptr))) return Status::Ok();
                 return Status::Failed(L"ISimpleAudioVolume::SetMasterVolume failed after re-resolve");
@@ -150,6 +179,7 @@ namespace vmex::audio
             {
                 left = 0.0f;
                 right = 0.0f;
+                ResolveSessionInterface(m_marshaledMeter, m_meter);
                 if (!m_meter)
                 {
                     m_meter = detail::ResolveSessionMeter(m_deviceId, m_instanceId);
@@ -172,6 +202,7 @@ namespace vmex::audio
             Status SetMuted(bool muted) override
             {
                 const BOOL want = muted ? TRUE : FALSE;
+                ResolveSessionInterface(m_marshaledVolume, m_volume);
                 if (m_volume && SUCCEEDED(m_volume->SetMute(want, nullptr))) return Status::Ok();
                 if (Reacquire() && SUCCEEDED(m_volume->SetMute(want, nullptr))) return Status::Ok();
                 return Status::Failed(L"ISimpleAudioVolume::SetMute failed after re-resolve");
@@ -189,6 +220,7 @@ namespace vmex::audio
 
                 m_deviceId = std::move(target.deviceId);
                 m_instanceId = std::move(target.instanceId);
+                m_marshaledMeter.reset();
                 m_volume = std::move(target.volume);
                 m_meter = std::move(target.meter);
                 return static_cast<bool>(m_volume);
@@ -198,6 +230,9 @@ namespace vmex::audio
             std::wstring m_instanceId;
             std::uint32_t m_processId = 0;
             bool m_systemSounds = false;
+            std::shared_ptr<SessionApartment> m_apartment;
+            detail::Ptr<IAgileReference> m_marshaledVolume;
+            detail::Ptr<IAgileReference> m_marshaledMeter;
             detail::Ptr<ISimpleAudioVolume> m_volume;
             detail::Ptr<IAudioMeterInformation> m_meter;
             SessionFollowMode m_followMode;
@@ -371,10 +406,11 @@ namespace vmex::audio
                 return Status::Ok();
             }
 
-            Status EnumerateAppSessions(const std::map<std::wstring, std::wstring>& preferredDevices,
+            Status EnumerateAppSessions(const AppDevicePreferences& preferredDevices,
                                         std::vector<AppSessionInfo>& sessions, std::wstring_view deviceId,
                                         std::vector<std::shared_ptr<IAudioSessionHandle>>* handles,
-                                        SessionFollowMode followMode) override
+                                        SessionFollowMode followMode,
+                                        const ResolveAppDevicePreferences& resolvePreferences, SessionHandleAccess access) override
             {
                 sessions.clear();
                 if (handles) handles->clear();
@@ -385,8 +421,9 @@ namespace vmex::audio
                     return Status::Failed(L"EnumAudioEndpoints failed (no device enumerator?)");
                 }
 
-                std::wstring defaultId;
-                detail::GetDefaultEndpointId(eRender, defaultId);
+                const auto defaultEndpoint = std::find_if(endpoints.begin(), endpoints.end(),
+                    [](const auto& endpoint) { return endpoint.isDefault; });
+                const std::wstring_view defaultId = defaultEndpoint == endpoints.end() ? std::wstring_view{} : defaultEndpoint->id;
 
                 struct Candidate final
                 {
@@ -410,36 +447,45 @@ namespace vmex::audio
                     }
                 }
 
-                std::vector<std::size_t> chosen;
-                for (std::size_t index = 0; index < candidates.size(); ++index)
+                const auto select = [&](const AppDevicePreferences& preferences)
                 {
-                    std::size_t slot = chosen.size();
-                    for (std::size_t probe = 0; probe < chosen.size(); ++probe)
+                    std::vector<std::size_t> chosen;
+                    for (std::size_t index = 0; index < candidates.size(); ++index)
                     {
-                        if (candidates[chosen[probe]].info.appKey == candidates[index].info.appKey)
+                        const auto& candidate = candidates[index];
+                        const auto slot = std::find_if(chosen.begin(), chosen.end(), [&](std::size_t selected)
                         {
-                            slot = probe;
-                            break;
+                            return candidates[selected].info.appKey == candidate.info.appKey;
+                        });
+                        if (slot == chosen.end())
+                        {
+                            chosen.push_back(index);
+                        }
+                        else
+                        {
+                            const auto& selected = candidates[*slot];
+                            if (Score(candidate.info, candidate.state, preferences, defaultId) >
+                                Score(selected.info, selected.state, preferences, defaultId))
+                                *slot = index;
                         }
                     }
+                    return chosen;
+                };
 
-                    if (slot == chosen.size())
-                    {
-                        chosen.push_back(index);
-                        continue;
-                    }
-
-                    const auto& candidate = candidates[index];
-                    const auto& selected = candidates[chosen[slot]];
-                    if (Score(candidate.info, candidate.state, preferredDevices, defaultId) >
-                        Score(selected.info, selected.state, preferredDevices, defaultId))
-                    {
-                        chosen[slot] = index;
-                    }
+                auto chosen = select(preferredDevices);
+                if (resolvePreferences)
+                {
+                    std::vector<AppSessionInfo> discovered;
+                    discovered.reserve(chosen.size());
+                    for (const auto index : chosen) discovered.push_back(candidates[index].info);
+                    const auto updated = resolvePreferences(discovered);
+                    if (updated != preferredDevices) chosen = select(updated);
                 }
 
                 sessions.reserve(chosen.size());
                 if (handles) handles->reserve(chosen.size());
+                const auto apartment = handles && !chosen.empty() && access == SessionHandleAccess::AcrossApartments
+                    ? std::make_shared<SessionApartment>() : nullptr;
                 for (const std::size_t index : chosen)
                 {
                     auto& candidate = candidates[index];
@@ -450,7 +496,7 @@ namespace vmex::audio
                         if (candidate.volume)
                             handle = std::make_shared<AudioSessionHandle>(info.deviceId, info.instanceId,
                                 info.processId, info.systemSounds, std::move(candidate.volume),
-                                std::move(candidate.meter), followMode);
+                                std::move(candidate.meter), followMode, apartment);
                         handles->push_back(std::move(handle));
                     }
                     sessions.push_back(std::move(info));
@@ -472,8 +518,7 @@ namespace vmex::audio
             std::map<std::wstring, EndpointMeterState, std::less<>> m_endpointMeters;
 
             static int Score(const AppSessionInfo& info, AudioSessionState state,
-                             const std::map<std::wstring, std::wstring>& preferredDevices,
-                             const std::wstring& defaultId)
+                             const AppDevicePreferences& preferredDevices, std::wstring_view defaultId)
             {
                 const auto found = preferredDevices.find(info.appKey);
                 const bool onPreferred = found != preferredDevices.end() && found->second == info.deviceId;

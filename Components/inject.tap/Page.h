@@ -134,6 +134,8 @@ namespace vmex::tap::page
     {
         std::vector<audio::AppSessionInfo> apps;
         std::vector<std::shared_ptr<audio::IAudioSessionHandle>> handles;
+        std::map<std::wstring, audio::EndpointVolume> volumes;
+        std::map<std::uint32_t, std::wstring> appIcons;
     };
 
     struct AppRowBinding final
@@ -190,6 +192,7 @@ namespace vmex::tap::page
         std::optional<PGXM::CompositionTarget::Rendering_revoker> meterRendering;
         std::uint64_t meterGeneration = 0;
         PGXC::StackPanel customRoot{nullptr};
+        PGXA::Storyboard panelFade{nullptr};
         PGXC::Grid volumeLayer{nullptr};
         PGXC::ListView renderRows{nullptr};
         PGXC::ListView captureRows{nullptr};
@@ -218,6 +221,8 @@ namespace vmex::tap::page
         bool recordingAvailable = false;
         bool active = true;
         bool updatingPage = false;
+        bool loadingPage = false;
+        std::uint64_t pageLoadGeneration = 0;
         std::shared_ptr<PageData> data;
 
         bool mounting = false;
@@ -703,7 +708,8 @@ namespace vmex::tap::page
     winrt::fire_and_forget RefreshRecording(ContextPtr context, std::wstring action, std::wstring device = {});
     inline void RefreshFooter(ContextPtr const& context);
     inline void MountPage(ContextPtr const& context, int page, const presentation::DeviceSnapshot* snapshot = nullptr);
-    inline void LoadData(ContextPtr const& context, const presentation::DeviceSnapshot* snapshot = nullptr);
+    inline winrt::fire_and_forget LoadAndMountPage(ContextPtr context, const presentation::DeviceSnapshot* snapshot);
+    inline void EnsureDeviceWatcher(ContextPtr const& context);
     inline void SyncAppTargets(ContextPtr const& context);
     inline void ScheduleSettleSync(ContextPtr const& context);
     inline void RefreshEnvironmentNow(ContextPtr const& context);
@@ -952,7 +958,13 @@ namespace vmex::tap::page
         float level = 0.0f;
         bool muted = false;
         audio::EndpointVolume volume;
-        if (context->manager && context->manager->GetVolume(device.id, volume).IsOk())
+        const auto cached = context->data->volumes.find(device.id);
+        if (cached != context->data->volumes.end())
+        {
+            level = cached->second.level;
+            muted = cached->second.muted;
+        }
+        else if (context->manager && context->manager->GetVolume(device.id, volume).IsOk())
         {
             level = volume.level;
             muted = volume.muted;
@@ -1473,19 +1485,19 @@ namespace vmex::tap::page
         return holder;
     }
 
-    [[nodiscard]] inline PGX::FrameworkElement MakeAppIcon(const audio::AppSessionInfo& session)
+    [[nodiscard]] inline PGX::FrameworkElement MakeAppIcon(const audio::AppSessionInfo& session,
+                                                           const std::map<std::uint32_t, std::wstring>& icons)
     {
         if (session.appKey == L"#system")
         {
             return MakeSystemSoundIcon();
         }
 
-        std::wstring iconFile;
-        if (session.processId != 0 &&
-            icons::FileForProcess(session.processId, platform::GetCacheDirectory(), iconFile).IsOk())
+        const auto icon = icons.find(session.processId);
+        if (icon != icons.end() && !icon->second.empty())
         {
             std::wstring uri(L"file:///");
-            for (const wchar_t value : iconFile)
+            for (const wchar_t value : icon->second)
             {
                 uri.push_back(value == L'\\' ? L'/' : value);
             }
@@ -1707,7 +1719,7 @@ namespace vmex::tap::page
         titleBand.ColumnDefinitions().Append(leading);
         titleBand.ColumnDefinitions().Append(flexible);
 
-        PGX::FrameworkElement icon = MakeAppIcon(session);
+        PGX::FrameworkElement icon = MakeAppIcon(session, context->data->appIcons);
         icon.HorizontalAlignment(PGX::HorizontalAlignment::Center);
         icon.Margin(PGX::ThicknessHelper::FromLengths(0, 0, kAudioRowIconGap, 0));
         PGXC::Grid::SetColumn(icon, 0);
@@ -2119,6 +2131,7 @@ namespace vmex::tap::page
         if (!context->active || !context->slotLeft) return;
 
         const bool custom = (Settings().page == 0);
+        const bool ready = custom && context->customRoot;
         const bool recording = custom && kRecordingModeEnabled && context->recordingAvailable;
         const bool enabled = context->pendingRecording.ValueOr(context->recordingTarget.value_or(Settings().recordingMode));
         if (context->footerRow)
@@ -2156,7 +2169,9 @@ namespace vmex::tap::page
             button.IsEnabled(!custom || !context->recordingChanging);
             button.Padding(PGX::ThicknessHelper::FromLengths(padding, 0, padding, 0));
         }
-        context->slotRecording.IsEnabled(recording && !context->recordingChanging);
+        context->slotEdit.IsEnabled(ready && !context->recordingChanging);
+        context->slotLeft.IsEnabled(ready && !context->recordingChanging);
+        context->slotRecording.IsEnabled(ready && recording && !context->recordingChanging);
         static thread_local winrt::Windows::UI::ViewManagement::UISettings ui;
         const auto accent = AccentBrush();
         const auto foreground = PGXM::SolidColorBrush(ui.UIElementColor(
@@ -2235,6 +2250,7 @@ namespace vmex::tap::page
         if (!context->active) return;
         context->active = false;
         context->abandoned = true;
+        ++context->pageLoadGeneration;
         context->pendingRecording.Reset();
         context->recordingTarget.reset();
         context->pendingRenderSelection.Reset();
@@ -2249,6 +2265,7 @@ namespace vmex::tap::page
         context->deviceSelectionTimer = nullptr;
         ReleaseRowWork(context);
         StopAppRowMotions(context);
+        if (const auto fade = std::exchange(context->panelFade, nullptr)) fade.Stop();
         context->data->handles.clear();
         context->customRoot = nullptr;
         context->volumeLayer = nullptr;
@@ -2273,60 +2290,140 @@ namespace vmex::tap::page
 
     inline void MountPage(ContextPtr const& context, int page, const presentation::DeviceSnapshot* snapshot)
     {
-        if (!context->active) return;
+        if (!context->active || !context->list) return;
         if (context->updatingPage) { ScheduleEnvironmentRefresh(context); return; }
         const PageUpdate updating(context->updatingPage);
         Settings().page = page;
-        if (!context->list) return;
-        if (page != 0)
-        {
-            context->editing = false;
-            context->pendingRecording.Reset();
-            context->pendingRenderSelection.Reset();
-            context->pendingCaptureSelection.Reset();
-            if (context->recordingActionTimer) context->recordingActionTimer.Stop();
-            if (context->deviceSelectionTimer) context->deviceSelectionTimer.Stop();
-        }
-
-        const bool keepPage = page == 0 && context->customRoot && context->list.Content() == context->customRoot;
-        const bool keepEndpoints = keepPage && snapshot && context->renderedDevices &&
-            presentation::CanReuseVolumeRows(*snapshot, *context->renderedDevices);
-        ReleaseRowWork(context, keepEndpoints);
-        if (!keepPage) StopAppRowMotions(context);
-
-        std::wstring name = L"system";
         if (page == 0)
         {
-            name = L"custom";
-            LoadData(context, snapshot);
-            if (keepPage)
+            if (!context->customRoot && context->list.Content())
             {
-                UpdateVolumeLayer(context, keepEndpoints);
-                UpdateAppRows(context);
+                context->list.Content(nullptr);
+                RefreshFooter(context);
+                Log(L"Sound panel content cleared for background loading");
             }
-            else
+            if (!context->loadingPage) LoadAndMountPage(context, snapshot);
+            return;
+        }
+
+        ++context->pageLoadGeneration;
+        context->loadingPage = false;
+        context->environmentRefreshRequired = false;
+        context->editing = false;
+        context->pendingRecording.Reset();
+        context->pendingRenderSelection.Reset();
+        context->pendingCaptureSelection.Reset();
+        if (context->recordingActionTimer) context->recordingActionTimer.Stop();
+        if (context->deviceSelectionTimer) context->deviceSelectionTimer.Stop();
+        ReleaseRowWork(context);
+        StopAppRowMotions(context);
+        if (const auto fade = std::exchange(context->panelFade, nullptr)) fade.Stop();
+        context->data->handles.clear();
+        context->list.Content(context->savedContent);
+        context->customRoot = nullptr;
+        context->volumeLayer = nullptr;
+        context->renderRows = nullptr;
+        context->captureRows = nullptr;
+        context->appRows = nullptr;
+        context->volumeLabel = nullptr;
+        context->renderedDevices.reset();
+        RefreshFooter(context);
+        Log(L"Page mounted page=2 name=system");
+    }
+
+    inline void FinishPanelTransition(ContextPtr const& context)
+    {
+        context->customRoot.Opacity(1.0);
+        context->customRoot.IsHitTestVisible(true);
+        if (const auto fade = std::exchange(context->panelFade, nullptr)) fade.Stop();
+    }
+
+    inline void PlayPanelTransition(ContextPtr const& context)
+    {
+        try
+        {
+            static thread_local winrt::Windows::UI::ViewManagement::UISettings ui;
+            if (!ui.AnimationsEnabled())
             {
-                auto root = BuildCustomPage(context);
-                context->list.Content(root);
-                context->customRoot = root;
+                FinishPanelTransition(context);
+                Log(L"Sound panel transition skipped because system animations are disabled");
+                return;
             }
-            context->renderedDevices = static_cast<const presentation::DeviceSnapshot&>(*context->data);
-            StartMeterUpdates(context);
+
+            PGXA::Storyboard fade;
+            PGXA::DoubleAnimation opacity;
+            opacity.From(0.0);
+            opacity.To(1.0);
+            opacity.Duration(PGX::DurationHelper::FromTimeSpan(std::chrono::milliseconds(170)));
+            PGXA::CubicEase ease;
+            ease.EasingMode(PGXA::EasingMode::EaseOut);
+            opacity.EasingFunction(ease);
+            PGXA::Storyboard::SetTarget(opacity, context->customRoot);
+            PGXA::Storyboard::SetTargetProperty(opacity, L"Opacity");
+            fade.Children().Append(opacity);
+
+            fade.Completed([weak = std::weak_ptr<Context>(context)](PGF::IInspectable const& sender, auto const&)
+            {
+                if (const auto live = weak.lock(); live && live->active &&
+                    live->panelFade == sender.try_as<PGXA::Storyboard>())
+                {
+                    FinishPanelTransition(live);
+                    Log(L"Sound panel fade-in completed");
+                }
+            });
+            context->panelFade = fade;
+            fade.Begin();
+            Log(L"Sound panel fade-in started");
+        }
+        catch (...)
+        {
+            FinishPanelTransition(context);
+            Log(L"Sound panel transition could not start");
+        }
+    }
+
+    inline void ApplyCustomPage(ContextPtr const& context, PageData data, audio::AppDevicePreferences redirects)
+    {
+        const PageUpdate updating(context->updatingPage);
+        const bool keepPage = context->customRoot && context->list.Content() == context->customRoot;
+        const bool keepEndpoints = keepPage && context->renderedDevices &&
+            presentation::CanReuseVolumeRows(data, *context->renderedDevices);
+        ReleaseRowWork(context, keepEndpoints);
+        if (!keepPage) StopAppRowMotions(context);
+        Settings().showDriverName = data.showDriverName;
+        *context->data = std::move(data);
+        context->redirects = std::move(redirects);
+        if (keepPage)
+        {
+            UpdateVolumeLayer(context, keepEndpoints);
+            UpdateAppRows(context);
         }
         else
         {
-            context->list.Content(context->savedContent);
-            context->customRoot = nullptr;
-            context->volumeLayer = nullptr;
-            context->renderRows = nullptr;
-            context->captureRows = nullptr;
-            context->appRows = nullptr;
-            context->volumeLabel = nullptr;
-            context->renderedDevices.reset();
+            const auto root = BuildCustomPage(context);
+            if (const auto fade = std::exchange(context->panelFade, nullptr)) fade.Stop();
+            context->customRoot = root;
+            root.Opacity(0.0);
+            root.IsHitTestVisible(false);
+            root.Loaded([weak = std::weak_ptr<Context>(context)](PGF::IInspectable const& sender, auto const&)
+            {
+                const auto live = weak.lock();
+                if (live && live->active && live->customRoot && !live->panelFade &&
+                    live->customRoot == sender.try_as<PGXC::StackPanel>() && live->customRoot.Opacity() == 0.0)
+                    PlayPanelTransition(live);
+            });
+            context->list.Content(root);
         }
+        context->renderedDevices = static_cast<const presentation::DeviceSnapshot&>(*context->data);
+        StartMeterUpdates(context);
         RefreshFooter(context);
+        if (!keepPage)
+        {
+            EnsureDeviceWatcher(context);
+            if (kRecordingModeEnabled) RefreshRecording(context, L"status");
+        }
 
-        Log(keepEndpoints ? L"Device controls reused page={0} name={1}" : L"Page mounted page={0} name={1}", { std::to_wstring(page), name });
+        Log(keepEndpoints ? L"Device controls reused page=0 name=custom" : L"Page mounted page=0 name=custom");
     }
 
     inline void InstallFooter(ContextPtr const& context)
@@ -2390,87 +2487,163 @@ namespace vmex::tap::page
         });
     }
 
-    inline void SeedRedirects(ContextPtr const& context)
+    inline audio::AppDevicePreferences ReadRedirects(audio::IEndpointPolicyService* policy,
+        const std::vector<audio::AppSessionInfo>& apps, const presentation::DeviceSnapshot& devices)
     {
-        PageData& data = *context->data;
-        context->redirects.clear();
-        if (!context->endpointPolicy) return;
+        audio::AppDevicePreferences redirects;
+        if (!policy) return redirects;
 
-        for (const auto& app : data.apps)
+        for (const auto& app : apps)
         {
             if (app.processId == 0 || app.appKey.empty() || app.appKey == L"#system") continue;
 
             std::wstring persisted;
-            if (context->endpointPolicy->GetAppDefaultDevice(
+            if (policy->GetAppDefaultDevice(
                     app.processId, audio::DataFlow::Render, audio::DeviceRole::Multimedia, persisted).IsOk() &&
-                !persisted.empty() && (Settings().recordingMode || persisted != data.defaultRender))
+                !persisted.empty() && (devices.recordingMode || persisted != devices.defaultRender))
             {
-                context->redirects[app.appKey] = std::move(persisted);
+                redirects[app.appKey] = std::move(persisted);
             }
             else
             {
-                context->redirects[app.appKey] = std::wstring();
+                redirects[app.appKey] = std::wstring();
             }
         }
+        return redirects;
     }
 
-    inline bool ReadDeviceLists(ContextPtr const& context, presentation::DeviceSnapshot& data)
+    inline bool ReadDeviceLists(audio::IAudioDeviceManager& manager, presentation::DeviceSnapshot& data,
+        const presentation::DeviceSnapshot& previous, const presentation::DeviceSnapshot* displayed, std::wstring_view listenEndpoint)
     {
-        Settings().showDriverName = settings::ReadBool(settings::kShowDriverName, true);
-        const auto outputs = context->manager->EnumerateDevices(audio::DataFlow::Render, audio::DeviceState::Active, data.render);
-        const auto routes = context->manager->EnumerateRoutingDevices(Settings().recordingMode, data.routingRender);
-        const auto inputs = context->manager->EnumerateDevices(audio::DataFlow::Capture, audio::DeviceState::Active, data.capture);
-        data.recordingMode = Settings().recordingMode;
-        data.showDriverName = Settings().showDriverName;
-        if (!outputs || !routes || !inputs) return false;
-        const auto& previous = *context->data;
-        const auto* displayed = context->renderedDevices ? &*context->renderedDevices : nullptr;
-        presentation::SelectVisibleDefaults(data, previous, Settings().listenEndpoint, settings::IsEndpointBottomPinned, displayed);
+        const auto outputs = manager.EnumerateDevices(audio::DataFlow::Render, audio::DeviceState::Active, data.render);
+        const auto inputs = manager.EnumerateDevices(audio::DataFlow::Capture, audio::DeviceState::Active, data.capture);
+        data.showDriverName = settings::ReadBool(settings::kShowDriverName, true);
+        if (!outputs || !inputs) return false;
+        if (data.recordingMode)
+        {
+            if (!manager.EnumerateRoutingDevices(true, data.routingRender)) return false;
+        }
+        else data.routingRender = data.render;
+
+        presentation::SelectVisibleDefaults(data, previous, listenEndpoint, settings::IsEndpointBottomPinned, displayed);
         data.appsEndpoint = data.defaultRender;
         if (data.recordingMode)
         {
             audio::DeviceInfo virtualDevice;
-            if (context->manager->FindVirtualDevice(virtualDevice)) data.appsEndpoint = std::move(virtualDevice.id);
+            if (manager.FindVirtualDevice(virtualDevice)) data.appsEndpoint = std::move(virtualDevice.id);
             else data.appsEndpoint = previous.recordingMode ? previous.appsEndpoint : std::wstring{};
         }
         return true;
     }
 
-    inline void LoadData(ContextPtr const& context, const presentation::DeviceSnapshot* snapshot)
+    inline winrt::fire_and_forget LoadAndMountPage(ContextPtr context, const presentation::DeviceSnapshot* snapshot)
     {
-        const auto started = MeterClock::now();
-        Settings().showDriverName = settings::ReadBool(settings::kShowDriverName, true);
-        PageData& data = *context->data;
-        if (!context->manager) return;
-
-        if (snapshot)
+        namespace ui = winrt::Windows::UI::Core;
+        const std::weak_ptr<Context> weak = context;
+        const auto generation = ++context->pageLoadGeneration;
+        context->loadingPage = true;
+        const auto dispatcher = context->list.Dispatcher();
+        try
         {
-            static_cast<presentation::DeviceSnapshot&>(data) = *snapshot;
+            const auto started = MeterClock::now();
+            const bool opening = !context->customRoot;
+            const auto settleUntil = started + std::chrono::milliseconds(opening &&
+                winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled() ? 250 : 0);
+            const auto previous = static_cast<const presentation::DeviceSnapshot&>(*context->data);
+            const auto displayed = context->renderedDevices;
+            const bool recordingMode = Settings().recordingMode;
+            const auto listenEndpoint = Settings().listenEndpoint;
+            const auto preferred = context->redirects;
+            PageData data;
+            data.recordingMode = recordingMode;
+            const bool hasSnapshot = snapshot != nullptr;
+            if (hasSnapshot) static_cast<presentation::DeviceSnapshot&>(data) = *snapshot;
+            context.reset();
+
+            audio::AppDevicePreferences redirects;
+            bool ready = false;
+            co_await winrt::resume_background();
+            try
+            {
+                winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                struct Apartment final { ~Apartment() { winrt::uninit_apartment(); } } apartment;
+                const auto manager = audio::CreateAudioDeviceManager();
+                const auto policy = audio::CreateEndpointPolicyService();
+                ready = hasSnapshot || ReadDeviceLists(*manager, data, previous,
+                    displayed ? &*displayed : nullptr, listenEndpoint);
+
+                if (ready && (!data.recordingMode || !data.appsEndpoint.empty()))
+                {
+                    const auto scope = data.recordingMode ? std::wstring_view(data.appsEndpoint) : std::wstring_view();
+                    manager->EnumerateAppSessions(preferred, data.apps, scope, &data.handles,
+                        data.recordingMode ? audio::SessionFollowMode::Endpoint : audio::SessionFollowMode::Application,
+                        [&](const auto& discovered)
+                        {
+                            redirects = ReadRedirects(policy.get(), discovered, data);
+                            return redirects;
+                        }, audio::SessionHandleAccess::AcrossApartments);
+                }
+                if (ready && (!displayed || !presentation::CanReuseVolumeRows(data, *displayed)))
+                {
+                    for (const auto* devices : { &data.render, &data.capture })
+                        for (const auto& device : *devices)
+                        {
+                            audio::EndpointVolume volume{};
+                            manager->GetVolume(device.id, volume);
+                            data.volumes.emplace(device.id, volume);
+                        }
+                }
+                const auto cache = platform::GetCacheDirectory();
+                for (const auto& app : data.apps)
+                {
+                    if (app.processId == 0 || app.appKey == L"#system") continue;
+                    const auto [entry, added] = data.appIcons.try_emplace(app.processId);
+                    if (added) static_cast<void>(icons::FileForProcess(app.processId, cache, entry->second));
+                }
+            }
+            catch (...)
+            {
+                ready = false;
+                Log(L"Sound panel background snapshot failed");
+            }
+
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(MeterClock::now() - started);
+            const auto remaining = settleUntil - MeterClock::now();
+            if (remaining > MeterClock::duration::zero())
+                co_await winrt::resume_after(std::chrono::duration_cast<PGF::TimeSpan>(remaining));
+            co_await winrt::resume_foreground(dispatcher, ui::CoreDispatcherPriority::Low);
+            const auto live = weak.lock();
+            if (!live || !live->active || generation != live->pageLoadGeneration) co_return;
+            live->loadingPage = false;
+            if (Settings().page != 0 || !IsInLiveTree(live->list)) co_return;
+
+            if (!ready || recordingMode != Settings().recordingMode || listenEndpoint != Settings().listenEndpoint ||
+                live->recordingChanging || live->pendingRenderSelection || live->pendingCaptureSelection ||
+                std::any_of(live->rows.begin(), live->rows.end(), [](const auto& row)
+                    { return row->dragging->load(std::memory_order_acquire); }))
+            {
+                live->environmentRefreshRequired = true;
+                ScheduleEnvironmentRefresh(live, std::chrono::milliseconds(150));
+                co_return;
+            }
+
+            Log(L"Panel snapshot prepared off the UI thread outputs={0} inputs={1} applications={2} elapsed={3}ms",
+                { std::to_wstring(data.render.size()), std::to_wstring(data.capture.size()),
+                  std::to_wstring(data.apps.size()), std::to_wstring(elapsed.count()) });
+            ApplyCustomPage(live, std::move(data), std::move(redirects));
+            if (live->environmentRefreshRequired) ScheduleEnvironmentRefresh(live);
         }
-        else
+        catch (...)
         {
-            presentation::DeviceSnapshot devices;
-            if (ReadDeviceLists(context, devices)) static_cast<presentation::DeviceSnapshot&>(data) = std::move(devices);
+            Log(L"Sound panel did not apply its background snapshot");
+            try
+            {
+                if (dispatcher && dispatcher.HasThreadAccess())
+                    if (const auto live = weak.lock(); live && generation == live->pageLoadGeneration)
+                        live->loadingPage = false;
+            }
+            catch (...) {}
         }
-
-        data.apps.clear();
-        data.handles.clear();
-
-        if (!Settings().recordingMode || !data.appsEndpoint.empty())
-        {
-            const auto scope = Settings().recordingMode ? std::wstring_view(data.appsEndpoint) : std::wstring_view();
-            context->manager->EnumerateAppSessions(context->redirects, data.apps, scope);
-            SeedRedirects(context);
-            context->manager->EnumerateAppSessions(context->redirects, data.apps, scope, &data.handles,
-                Settings().recordingMode ? audio::SessionFollowMode::Endpoint : audio::SessionFollowMode::Application);
-        }
-
-        const auto handles = std::count_if(data.handles.begin(), data.handles.end(),
-            [](const auto& handle) { return static_cast<bool>(handle); });
-        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(MeterClock::now() - started);
-        Log(L"Panel snapshot outputs={0} inputs={1} applications={2} handles={3} elapsed={4}ms",
-            { std::to_wstring(data.render.size()), std::to_wstring(data.capture.size()),
-              std::to_wstring(data.apps.size()), std::to_wstring(handles), std::to_wstring(elapsed.count()) });
     }
 
     [[nodiscard]] inline bool IsInLiveTree(PGX::DependencyObject const& node)
@@ -2532,10 +2705,10 @@ namespace vmex::tap::page
             ScheduleSettleSync(context);
             return;
         }
-        const auto previous = context->redirects;
-        SeedRedirects(context);
-        if (previous != context->redirects)
+        auto redirects = ReadRedirects(context->endpointPolicy.get(), context->data->apps, *context->data);
+        if (redirects != context->redirects)
         {
+            context->redirects = std::move(redirects);
             context->environmentRefreshRequired = true;
             ScheduleEnvironmentRefresh(context);
             return;
@@ -2569,6 +2742,12 @@ namespace vmex::tap::page
         if (context->deviceTimer) context->deviceTimer.Stop();
 
         if (!IsInLiveTree(context->list)) return;
+        if (Settings().page != 0) return;
+        if (context->loadingPage)
+        {
+            context->environmentRefreshRequired = true;
+            return;
+        }
         if (context->updatingPage)
         {
             ScheduleEnvironmentRefresh(context);
@@ -2576,10 +2755,18 @@ namespace vmex::tap::page
         }
         if (context->pendingRenderSelection || context->pendingCaptureSelection) return;
 
-        if (Settings().page == 0)
+        if (!context->customRoot)
+        {
+            context->environmentRefreshRequired = false;
+            MountPage(context, 0);
+            return;
+        }
+
         {
             presentation::DeviceSnapshot candidate;
-            if (!ReadDeviceLists(context, candidate))
+            candidate.recordingMode = Settings().recordingMode;
+            const auto* displayed = context->renderedDevices ? &*context->renderedDevices : nullptr;
+            if (!ReadDeviceLists(*context->manager, candidate, *context->data, displayed, Settings().listenEndpoint))
             {
                 ScheduleEnvironmentRefresh(context, std::chrono::milliseconds(150));
                 return;
@@ -2591,6 +2778,8 @@ namespace vmex::tap::page
                 auto& rendered = *context->renderedDevices;
                 const bool keepEndpoints = presentation::CanReuseVolumeRows(candidate, rendered);
                 if (!keepEndpoints) ReleaseEndpointWork(context);
+                context->data->showDriverName = Settings().showDriverName = candidate.showDriverName;
+                if (!keepEndpoints) context->data->volumes.clear();
                 context->data->render = candidate.render;
                 context->data->capture = candidate.capture;
                 context->data->defaultRender = candidate.defaultRender;
@@ -2617,10 +2806,7 @@ namespace vmex::tap::page
                 context->environmentRefreshRequired = false;
                 MountPage(context, 0, &candidate);
             }
-            return;
         }
-
-        LoadData(context);
     }
 
     inline void ScheduleEnvironmentRefresh(ContextPtr const& context, std::chrono::milliseconds delay)
@@ -2858,8 +3044,6 @@ namespace vmex::tap::page
 
         InstallFooter(context);
         MountPage(context, 0);
-        EnsureDeviceWatcher(context);
-        if (kRecordingModeEnabled) RefreshRecording(context, L"status");
 
         MountFooter(context, 0);
         Log(L"Sound page takeover originalContent={0}", { context->savedContent ? L"saved" : L"empty" });

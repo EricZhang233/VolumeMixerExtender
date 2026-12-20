@@ -2,8 +2,15 @@
 
 #include "AudioTypes.h"
 
+#include <functional>
+
 namespace vmex::audio
 {
+    using AppDevicePreferences = std::map<std::wstring, std::wstring>;
+    using ResolveAppDevicePreferences = std::function<AppDevicePreferences(const std::vector<AppSessionInfo>&)>;
+
+    enum class SessionHandleAccess { CurrentApartment, AcrossApartments };
+
     class IAudioDeviceManager
     {
     public:
@@ -18,10 +25,12 @@ namespace vmex::audio
         virtual Status SetMuted(std::wstring_view deviceId, bool muted) = 0;
         virtual Status GetPeak(std::wstring_view deviceId, float& left, float& right) = 0;
         virtual Status EnumerateSessions(std::wstring_view deviceId, std::vector<SessionInfo>& sessions) = 0;
-        virtual Status EnumerateAppSessions(const std::map<std::wstring, std::wstring>& preferredDevices,
+        virtual Status EnumerateAppSessions(const AppDevicePreferences& preferredDevices,
                                             std::vector<AppSessionInfo>& sessions, std::wstring_view deviceId = {},
                                             std::vector<std::shared_ptr<IAudioSessionHandle>>* handles = nullptr,
-                                            SessionFollowMode followMode = SessionFollowMode::Application) = 0;
+                                            SessionFollowMode followMode = SessionFollowMode::Application,
+                                            const ResolveAppDevicePreferences& resolvePreferences = {},
+                                            SessionHandleAccess access = SessionHandleAccess::CurrentApartment) = 0;
     };
 
     [[nodiscard]] std::unique_ptr<IAudioDeviceManager> CreateAudioDeviceManager();
