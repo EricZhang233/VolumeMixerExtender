@@ -199,38 +199,50 @@ namespace vmex::tap
                 return S_OK;
             }
 
-            if (::wcscmp(name, L"VolumeL2Button") == 0)
-            {
-                HookSoundPageEntry(element.Handle);
-                return S_OK;
-            }
+            const std::wstring_view elementName(name);
+            const bool bridge = elementName == L"MediaTransportControlsRoot";
+            if (!bridge && elementName != L"VolumeL2Button" && elementName != L"Footer") return S_OK;
 
-            if (::wcscmp(name, L"Footer") != 0)
-            {
-                return S_OK;
-            }
+            winrt::com_ptr<::IInspectable> object;
+            if (FAILED(m_diag->GetIInspectableFromHandle(element.Handle, object.put())) || !object) return S_OK;
 
-            if (IsAttached(m_footer))
+            if (bridge)
             {
-                log::Logger::Instance().Write(log::Level::Debug, kChannel, L"Repeated active footer ignored");
-                return S_OK;
+                if (auto module = GetModuleHandleW(L"WsaSmtcQuickSettings.Shared.dll"))
+                {
+                    using ObserveBridge = void (WINAPI*)(::IInspectable*);
+                    auto observe = reinterpret_cast<ObserveBridge>(GetProcAddress(module, "WsaSmtcBridgeObserveQuickSettingsElement"));
+                    if (observe) observe(object.get());
+                }
             }
-
-            log::Logger::Instance().Write(log::Level::Info, kChannel, L"Footer appeared");
-            TakeOverOnUiThread(element.Handle);
+            else ObserveElement(object.get());
             return S_OK;
         }
 
-    private:
-        void HookSoundPageEntry(InstanceHandle handle)
+        static void ObserveElement(::IInspectable* object) noexcept
         {
-            IInspectable* raw = nullptr;
-            const HRESULT hr = m_diag->GetIInspectableFromHandle(handle, &raw);
-            if (FAILED(hr) || raw == nullptr) return;
+            try
+            {
+                if (!object) return;
+                winrt::Windows::Foundation::IInspectable inspectable{nullptr};
+                winrt::copy_from_abi(inspectable, object);
+                auto element = inspectable.try_as<winrt::Windows::UI::Xaml::FrameworkElement>();
+                if (!element) return;
+                if (element.Name() == L"VolumeL2Button") HookSoundPageEntry(element);
+                if (element.Name() == L"Footer") TakeOverOnUiThread(element);
+            }
+            catch (...)
+            {
+                log::Logger::Instance().WriteException(kChannel, L"Quick Settings element registration failed");
+            }
+        }
 
-            winrt::Windows::Foundation::IInspectable inspectable{ raw, winrt::take_ownership_from_abi };
-            auto button = inspectable.try_as<winrt::Windows::UI::Xaml::Controls::Button>();
-            if (!button) return;
+    private:
+        static void HookSoundPageEntry(winrt::Windows::UI::Xaml::FrameworkElement const& element)
+        {
+            thread_local winrt::weak_ref<winrt::Windows::UI::Xaml::Controls::Button> lastButton;
+            auto button = element.try_as<winrt::Windows::UI::Xaml::Controls::Button>();
+            if (!button || button == lastButton.get()) return;
 
             log::Logger::Instance().Write(log::Level::Info, kChannel, L"VolumeL2Button hooked");
 
@@ -239,6 +251,7 @@ namespace vmex::tap
             {
                 page::ExpectSoundPage();
             });
+            lastButton = winrt::make_weak(button);
         }
 
         static bool IsAttached(winrt::Windows::UI::Xaml::FrameworkElement const& element)
@@ -254,23 +267,16 @@ namespace vmex::tap
             }
         }
 
-        void TakeOverOnUiThread(InstanceHandle handle)        {
-            IInspectable* raw = nullptr;
-            const HRESULT hr = m_diag->GetIInspectableFromHandle(handle, &raw);
-            if (FAILED(hr) || raw == nullptr)
+        static void TakeOverOnUiThread(winrt::Windows::UI::Xaml::FrameworkElement const& footer)
+        {
+            thread_local winrt::weak_ref<winrt::Windows::UI::Xaml::FrameworkElement> lastFooter;
+            if (IsAttached(lastFooter.get()))
             {
-                log::Logger::Instance().Write(log::Level::Warn, kChannel, L"GetIInspectableFromHandle failed");
+                log::Logger::Instance().Write(log::Level::Debug, kChannel, L"Repeated active footer ignored");
                 return;
             }
 
-            winrt::Windows::Foundation::IInspectable inspectable{ raw, winrt::take_ownership_from_abi };
-            auto footer = inspectable.try_as<winrt::Windows::UI::Xaml::FrameworkElement>();
-            if (!footer)
-            {
-                log::Logger::Instance().Write(log::Level::Warn, kChannel, L"Visual tree node is not a FrameworkElement");
-                return;
-            }
-
+            log::Logger::Instance().Write(log::Level::Info, kChannel, L"Footer appeared");
             try { LogFooterAncestry(footer); } catch (...) {}
 
             bool takenOver = false;
@@ -290,7 +296,7 @@ namespace vmex::tap
 
             if (takenOver)
             {
-                m_footer = footer;
+                lastFooter = winrt::make_weak(footer);
             }
         }
 
@@ -298,7 +304,6 @@ namespace vmex::tap
         HANDLE m_readyEvent = nullptr;
         winrt::com_ptr<IXamlDiagnostics> m_diag;
         winrt::com_ptr<IVisualTreeService> m_vts;
-        winrt::Windows::UI::Xaml::FrameworkElement m_footer{nullptr};
     };
 
     class TapFactory final : public IClassFactory
@@ -579,6 +584,11 @@ extern "C" __declspec(dllexport) void __stdcall VmExtTapProvideInitData(const wc
 {
     vmex::tap::AttachLoggingOnce();
     vmex::tap::ProvideInitData(config);
+}
+
+extern "C" __declspec(dllexport) void WINAPI VmExtTapObserveQuickSettingsElement(::IInspectable* element) noexcept
+{
+    vmex::tap::Tap::ObserveElement(element);
 }
 
 extern "C" HRESULT __stdcall DllGetClassObject(const CLSID& clsid, const IID& iid, void** ppv)
