@@ -20,7 +20,7 @@ if ((Test-Path -LiteralPath $packageRoot) -and (Get-ChildItem -LiteralPath $pack
 $setupName = "VolumeMixerExtender_Setup_$version.exe"
 $setupPath = Join-Path $packageRoot $setupName
 $esiRepository = 'https://github.com/EricZhang233/EricSoftInstaller.git'
-$esiRevision = '8ff650f8fcbe345c71547ad5b26c95340a313953'
+$esiRevision = '8bef39e90cd8dabd56eefe34696010573c5710da'
 $workspace = [IO.Directory]::CreateTempSubdirectory('VolumeMixerExtender-ESI-')
 try {
     $payloadDirectory = Join-Path $workspace.FullName 'payload'
