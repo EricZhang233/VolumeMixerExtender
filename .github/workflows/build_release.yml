@@ -45,8 +45,6 @@ jobs:
         id: package
         shell: pwsh
         env:
-          ERICSOFT_SERVICES_SETUP: ${{ vars.ERICSOFT_SERVICES_SETUP }}
-          ERICSOFT_SERVICES_SETUP_SHA256: ${{ vars.ERICSOFT_SERVICES_SETUP_SHA256 }}
           RELEASE_TAG: ${{ inputs.tag }}
         run: ./.github/scripts/build-release.ps1 -Tag $env:RELEASE_TAG -Preset vs18-x64
       - name: Store freshly built package

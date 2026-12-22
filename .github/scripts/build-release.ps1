@@ -19,10 +19,13 @@ if ((Test-Path -LiteralPath $packageRoot) -and (Get-ChildItem -LiteralPath $pack
 }
 $setupName = "VolumeMixerExtender_Setup_$version.exe"
 $setupPath = Join-Path $packageRoot $setupName
-$esiRepository = 'https://github.com/EricZhang233/EricSoftInstaller.git'
-$esiRevision = '8bef39e90cd8dabd56eefe34696010573c5710da'
-$workspace = [IO.Directory]::CreateTempSubdirectory('VolumeMixerExtender-ESI-')
+$scratch = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { Join-Path $PSScriptRoot '../../../.temp/VolumeMixerExtender' }
+$scratch = [IO.Directory]::CreateDirectory($scratch).FullName
+$workspace = [IO.Directory]::CreateDirectory((Join-Path $scratch ('esi-' + [guid]::NewGuid().ToString('N'))))
+$previousTemp = $env:TEMP
+$previousTmp = $env:TMP
 try {
+    $env:TEMP = $env:TMP = $workspace.FullName
     $payloadDirectory = Join-Path $workspace.FullName 'payload'
     cmake --preset $Preset -DBUILD_TESTING=OFF -DVMEX_BUILD_RECORDING_DRIVER=ON "-DVMEX_SETUP_PAYLOAD_DIR=$payloadDirectory"
     cmake --build "obj/$Preset" --config Release --clean-first --target vmex_setup_payload
@@ -46,18 +49,15 @@ try {
     & "$PSScriptRoot/../../Test/DiagnosticsPackageTests.ps1" -Path 'bin/Release/xamldiagnostics.dll'
     & "$PSScriptRoot/../../Test/DriverPackageTests.ps1" -Path 'bin/Release/vmex_core.dll'
 
-    $esiSource = Join-Path $workspace.FullName 'esi'
-    git init --quiet $esiSource
-    git -C $esiSource fetch --quiet --depth=1 --no-tags $esiRepository $esiRevision
-    git -C $esiSource checkout --quiet --detach $esiRevision
-
     Copy-Item -LiteralPath 'installer/installer.yaml', 'ico.ico' -Destination $workspace.FullName
-    & "$PSScriptRoot/../../installer/BuildDependentSetup.ps1" -Builder (Join-Path $esiSource 'build-setup.ps1') -Config (Join-Path $workspace.FullName 'installer.yaml') `
+    & "$PSScriptRoot/../../installer/bootstrap.ps1" -Config (Join-Path $workspace.FullName 'installer.yaml') `
         -PayloadPath $payloadDirectory -DestinationPath $setupPath | Out-Host
     if ((Get-Item -LiteralPath $setupPath).VersionInfo.ProductVersion -cne $version) { throw 'ESI package version mismatch.' }
 } finally {
+    $env:TEMP = $previousTemp
+    $env:TMP = $previousTmp
     $workspace.Refresh()
-    if ($workspace.Exists -and $workspace.Parent.FullName -eq [IO.Path]::GetTempPath().TrimEnd('\') -and
+    if ($workspace.Exists -and $workspace.Parent.FullName -eq $scratch -and
         !($workspace.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         Remove-Item -LiteralPath $workspace.FullName -Recurse -Force
     }
