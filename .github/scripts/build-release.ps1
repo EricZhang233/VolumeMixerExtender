@@ -50,7 +50,7 @@ try {
     & "$PSScriptRoot/../../Test/DriverPackageTests.ps1" -Path 'bin/Release/vmex_core.dll'
 
     Copy-Item -LiteralPath 'installer/installer.yaml', 'ico.ico' -Destination $workspace.FullName
-    & "$PSScriptRoot/../../installer/bootstrap.ps1" -Config (Join-Path $workspace.FullName 'installer.yaml') `
+    & "$PSScriptRoot/../../installer/installer.ps1" -Config (Join-Path $workspace.FullName 'installer.yaml') `
         -PayloadPath $payloadDirectory -DestinationPath $setupPath | Out-Host
     if ((Get-Item -LiteralPath $setupPath).VersionInfo.ProductVersion -cne $version) { throw 'ESI package version mismatch.' }
 } finally {
