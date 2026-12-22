@@ -65,7 +65,14 @@ $definitions = @(
     @{ Name = 'Release workflow contracts'; Action = { Invoke-Step 'node' @('Test/ReleaseWorkflowTests.mjs') } },
     @{ Name = 'Configure native tests'; Action = { Invoke-Step 'cmake' @('--preset', 'vs18-x64', '-B', $buildDirectory, '-DBUILD_TESTING=ON') } },
     @{ Name = 'Build Debug test fixtures'; Action = { Invoke-Step 'cmake' @('--build', $buildDirectory, '--config', 'Debug', '--target', 'vmex_tests', 'vmex_manager_ui_tests', 'vmex') } },
-    @{ Name = 'All CTest suites'; Action = { Invoke-Step 'ctest' @('--test-dir', $buildDirectory, '-C', 'Debug', '--output-on-failure', '--no-tests=error', '--output-junit', (Join-Path $reports 'test-results.xml')) } }
+    @{ Name = 'CTest suites'; Action = {
+        $ctestArgs = @('--test-dir', $buildDirectory, '-C', 'Debug', '--output-on-failure', '--no-tests=error', '--output-junit', (Join-Path $reports 'test-results.xml'))
+        if ($env:GITHUB_ACTIONS -eq 'true' -and $env:GITHUB_EVENT_NAME -eq 'release') {
+            Write-Host 'Skipping manager.wpf because it requires an interactive desktop.'
+            $ctestArgs += @('-E', '^manager\.wpf$')
+        }
+        Invoke-Step 'ctest' $ctestArgs
+    } }
 )
 foreach ($definition in $definitions) { $records.Add([pscustomobject]@{ name = $definition.Name; status = 'not_run'; log = ('{0:D2}.log' -f $records.Count) }) }
 try {

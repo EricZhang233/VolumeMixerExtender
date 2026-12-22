@@ -253,7 +253,7 @@ dotnet test
 
 CTest verifies uninstall failure protection, partial audio reset failures, command parsing and real local pipes, configuration and resources. A separate WPF window smoke test checks real controls, light and dark themes, control templates and layout. Tests do not clear user audio preferences. Routing on real devices, saved volume after restarting applications and meter readability at different scale factors still require machine validation.
 
-Tests are a separate local manual process. Run `dotnet test` in the repository root to automatically prepare fixtures and run every CTest suite and release workflow contract, with no arguments or additional entry points. Tests never commit or push, and normal builds do not run tests. See [testing instructions](../../Test/README.md) for coverage and report locations.
+Release automation runs tests before packaging, excluding the interactive `manager.wpf` check. Locally, run `dotnet test` in the repository root to automatically prepare fixtures and run every CTest suite and release workflow contract, with no arguments or additional entry points. Tests never commit or push, and normal builds do not run tests. See [testing instructions](../../Test/README.md) for coverage and report locations.
 
 When a matching lowercase `v` tag is published as a Release, the workflow verifies the payload and builds a single Setup EXE with EricSoftInstaller v1.0.0. After uploading Setup, it reads the first line of `.releasenote.md` as the Release title and the remaining lines as the body. Failed releases return to draft. Promotion requires 48 hours, the Setup asset, a successful release run for that tag, and clearance of open `block-release` issues and `[no-release]` markers in the title or body.
 

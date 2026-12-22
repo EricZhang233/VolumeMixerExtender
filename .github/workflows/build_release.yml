@@ -24,7 +24,7 @@ jobs:
   build:
     if: startsWith(inputs.tag, 'v')
     runs-on: windows-2025-vs2026
-    timeout-minutes: 30
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.package.outputs.version }}
       artifact_name: ${{ steps.package.outputs.artifact_name }}
@@ -37,6 +37,10 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: 10.0.x
+      - name: Run release tests
+        if: github.event_name == 'release'
+        shell: pwsh
+        run: dotnet test
       - name: Build tagged sources and validate package
         id: package
         shell: pwsh

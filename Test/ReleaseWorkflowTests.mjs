@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 const root = new URL('../', import.meta.url);
 const read = path => readFileSync(new URL(path, root), 'utf8');
@@ -20,16 +20,17 @@ function script(job) {
   const source = section(job).split(/script: \|\r?\n/)[1].split(/\r?\n/).map(line => line.slice(12)).join('\n');
   return new AsyncFunction('github', 'context', 'require', 'core', source);
 }
-check('remote test entry is removed', () => {
-  assert.equal(existsSync(new URL('.github/workflows/validate.yml', root)), false);
-  for (const name of readdirSync(new URL('.github/workflows/', root))) {
-    assert.doesNotMatch(read('.github/workflows/' + name), /workflows\/validate\.yml|\bctest\b|vmex_tests|vmex_manager_ui_tests|--self-test/);
-  }
+check('release events run dotnet test before packaging', () => {
+  const build = read('.github/workflows/build_release.yml');
+  assert.match(section('build'), /uses: \.\/\.github\/workflows\/build_release\.yml/);
+  assert.match(build, /if: github\.event_name == 'release'\s+shell: pwsh\s+run: dotnet test\s+- name: Build tagged sources and validate package/);
+  assert.doesNotMatch(build, /^  (push|pull_request):/m);
+  assert.doesNotMatch(workflow, /^  (push|pull_request):/m);
 });
 for (const [job, dependency] of [['build', 'prepare_release'], ['upload_asset', 'build'], ['publish_notes', 'upload_asset']]) {
   check(job + ' depends on ' + dependency, () => assert.match(section(job), new RegExp(`needs: ${dependency}\\r?\\n`)));
 }
-check('draft recovery covers every release stage without a test dependency', () => {
+check('draft recovery covers release tests through the build job', () => {
   const failure = section('draft_failed_release');
   assert.match(failure, /needs: \[prepare_release, build, upload_asset, publish_notes\]/);
   for (const job of ['prepare_release', 'build', 'upload_asset', 'publish_notes']) {
@@ -37,7 +38,7 @@ check('draft recovery covers every release stage without a test dependency', () 
   }
   assert.doesNotMatch(workflow, /needs\.validate|^  validate:/m);
 });
-check('release build disables testing and retains package verification', () => {
+check('packaging keeps test binaries out of the release build and verifies the payload', () => {
   const build = read('.github/scripts/build-release.ps1');
   assert.match(build, /-DBUILD_TESTING=OFF/);
   assert.match(build, /--config Release --clean-first --target vmex_setup_payload/);
