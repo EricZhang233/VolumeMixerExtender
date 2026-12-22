@@ -52,7 +52,7 @@ try {
     git -C $esiSource checkout --quiet --detach $esiRevision
 
     Copy-Item -LiteralPath 'installer/installer.yaml', 'ico.ico' -Destination $workspace.FullName
-    & (Join-Path $esiSource 'build-setup.ps1') -Config (Join-Path $workspace.FullName 'installer.yaml') `
+    & "$PSScriptRoot/../../installer/BuildDependentSetup.ps1" -Builder (Join-Path $esiSource 'build-setup.ps1') -Config (Join-Path $workspace.FullName 'installer.yaml') `
         -PayloadPath $payloadDirectory -DestinationPath $setupPath | Out-Host
     if ((Get-Item -LiteralPath $setupPath).VersionInfo.ProductVersion -cne $version) { throw 'ESI package version mismatch.' }
 } finally {
