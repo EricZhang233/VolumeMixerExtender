@@ -800,6 +800,12 @@ namespace vmex::tap::page
     }};
 
     inline constexpr wchar_t kEndpointIconFont[] = L"Segoe Fluent Icons";
+
+    [[nodiscard]] inline const wchar_t* EndpointGlyph(const audio::DeviceInfo& device)
+    {
+        const auto choice = audio::ResolveDeviceIcon(device.recommendedIcon, settings::ReadDeviceIcon(device.id));
+        return kEndpointIcons[static_cast<std::size_t>(choice)].glyph;
+    }
     inline constexpr double kEndpointIconEditOpacity = 0.13;
 
     inline void SetEndpointIconPointerBackgrounds(PGXC::Button const& button, double opacity)
@@ -975,8 +981,7 @@ namespace vmex::tap::page
         }
 
         PGXC::Grid grid = Row(44);
-        const auto choice = audio::ResolveDeviceIcon(device.recommendedIcon, settings::ReadDeviceIcon(device.id));
-        const auto glyph = Glyph(kEndpointIcons[static_cast<std::size_t>(choice)].glyph, 14, kEndpointIconFont);
+        const auto glyph = Glyph(EndpointGlyph(device), 14, kEndpointIconFont);
         glyph.Margin(PGX::ThicknessHelper::FromUniformLength(0));
         const auto icon = BareButton(L"");
         icon.MinWidth(0);
@@ -1518,16 +1523,15 @@ namespace vmex::tap::page
         return holder;
     }
 
-    [[nodiscard]] inline PGX::FrameworkElement MakeAppIcon(const audio::AppSessionInfo& session,
-                                                           const std::map<std::uint32_t, std::wstring>& icons)
+    [[nodiscard]] inline PGX::FrameworkElement MakeAppIcon(const audio::AppSessionInfo& session, const PageData& data)
     {
         if (session.appKey == L"#system")
         {
             return MakeSystemSoundIcon();
         }
 
-        const auto icon = icons.find(session.processId);
-        if (icon != icons.end() && !icon->second.empty())
+        const auto icon = data.appIcons.find(session.processId);
+        if (icon != data.appIcons.end() && !icon->second.empty())
         {
             std::wstring uri(L"file:///");
             for (const wchar_t value : icon->second)
@@ -1547,6 +1551,10 @@ namespace vmex::tap::page
             return image;
         }
 
+        if (const auto device = presentation::MatchSessionDevice(data, session.displayName))
+            return Glyph(EndpointGlyph(*device), 16, kEndpointIconFont);
+
+        Log(L"Session icon fallback pid={0} name={1}", { std::to_wstring(session.processId), session.displayName });
         return MakeAppChip(session.displayName);
     }
 
@@ -1559,12 +1567,6 @@ namespace vmex::tap::page
         }
 
         return context->redirects.emplace(appKey, std::wstring()).first->second;
-    }
-
-    [[nodiscard]] inline const wchar_t* RouteGlyph(const audio::DeviceInfo& device)
-    {
-        const auto choice = audio::ResolveDeviceIcon(device.recommendedIcon, settings::ReadDeviceIcon(device.id));
-        return kEndpointIcons[static_cast<std::size_t>(choice)].glyph;
     }
 
     struct RouteLine final
@@ -1581,7 +1583,7 @@ namespace vmex::tap::page
             {
                 if (device.id != target) continue;
                 target = audio::DisplayDeviceName(device, Settings().showDriverName);
-                icon.Text(RouteGlyph(device));
+                icon.Text(EndpointGlyph(device));
                 icon.Visibility(PGX::Visibility::Visible);
                 break;
             }
@@ -1659,7 +1661,7 @@ namespace vmex::tap::page
             PGXC::ComboBoxItem item;
             PGXC::StackPanel content;
             content.Orientation(PGXC::Orientation::Horizontal);
-            const auto icon = Glyph(RouteGlyph(device), 14, kEndpointIconFont);
+            const auto icon = Glyph(EndpointGlyph(device), 14, kEndpointIconFont);
             icon.Margin(PGX::ThicknessHelper::FromLengths(0, 0, 8, 0));
             content.Children().Append(icon);
             const auto label = winrt::hstring(audio::DisplayDeviceName(device, Settings().showDriverName));
@@ -1759,7 +1761,7 @@ namespace vmex::tap::page
         titleBand.ColumnDefinitions().Append(leading);
         titleBand.ColumnDefinitions().Append(flexible);
 
-        PGX::FrameworkElement icon = MakeAppIcon(session, context->data->appIcons);
+        PGX::FrameworkElement icon = MakeAppIcon(session, *context->data);
         icon.HorizontalAlignment(PGX::HorizontalAlignment::Center);
         icon.Margin(PGX::ThicknessHelper::FromLengths(0, 0, kAudioRowIconGap, 0));
         PGXC::Grid::SetColumn(icon, 0);

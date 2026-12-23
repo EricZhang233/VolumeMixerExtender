@@ -65,11 +65,14 @@ list(GET android_tools 0 d8_jar)
 set(wsa_dir "${CMAKE_CURRENT_BINARY_DIR}/wsa")
 file(MAKE_DIRECTORY "${wsa_dir}")
 add_custom_command(OUTPUT "${wsa_dir}/classes.dex"
-    COMMAND "${Java_JAVAC_EXECUTABLE}" --release 17 -classpath "${android_jar}" -d "${wsa_dir}/classes" "${CMAKE_CURRENT_SOURCE_DIR}/WsaAudio.java" "${CMAKE_CURRENT_SOURCE_DIR}/WsaPool.java"
+    COMMAND "${Java_JAVAC_EXECUTABLE}" --release 17 -classpath "${android_jar}"
+        --source-path "${CMAKE_CURRENT_SOURCE_DIR}/android-stubs" -implicit:none
+        -d "${wsa_dir}/classes" "${CMAKE_CURRENT_SOURCE_DIR}/WsaAudio.java" "${CMAKE_CURRENT_SOURCE_DIR}/WsaPool.java"
     COMMAND "${Java_JAR_EXECUTABLE}" cf "${wsa_dir}/audio.jar" -C "${wsa_dir}/classes" .
     COMMAND "${Java_JAVA_EXECUTABLE}" -cp "${d8_jar}" com.android.tools.r8.D8 --lib "${android_jar}" --min-api 33 --output "${wsa_dir}" "${wsa_dir}/audio.jar"
     COMMAND "${CMAKE_COMMAND}" -E touch "${wsa_dir}/Audio.rc"
-    DEPENDS WsaAudio.java WsaPool.java VERBATIM)
+    DEPENDS WsaAudio.java WsaPool.java android-stubs/android/media/audiopolicy/AudioPolicy.java
+        android-stubs/android/media/audiopolicy/AudioMix.java VERBATIM)
 file(GENERATE OUTPUT "${wsa_dir}/Audio.rc" CONTENT "207 RCDATA \"${wsa_dir}/classes.dex\"\n")
 add_custom_target(vmex_wsa DEPENDS "${wsa_dir}/classes.dex")
 add_dependencies(vmex_core vmex_wsa)

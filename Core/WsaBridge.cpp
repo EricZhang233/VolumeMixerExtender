@@ -153,6 +153,8 @@ namespace vmex::wsa
                     {
                         output = std::make_unique<Output>(id, name, requested, output.get());
                         target = std::move(requested);
+                        log::Logger::Instance().WriteFormat(log::Level::Info, L"wsa",
+                            L"Android audio output started uid={0}", { std::to_wstring(id & 0xFFFFFF) });
                     }
                     revision = current;
                 }
@@ -231,7 +233,12 @@ namespace vmex::wsa
             auto result = std::from_chars(line.data()+1, line.data()+line.size(), uid);
             if (result.ec != std::errc{} || uid < 10000 || uid >= 0x1000000) throw std::runtime_error("Invalid WSA uid");
             if (line.front() == '=') pending = uid;
-            else if (line.front() == '-') streams.erase(uid);
+            else if (line.front() == '-')
+            {
+                streams.erase(uid);
+                log::Logger::Instance().WriteFormat(log::Level::Info, L"wsa",
+                    L"Android stream closed uid={0}", { std::to_wstring(uid) });
+            }
             else if (line.front() == '!')
                 log::Logger::Instance().Write(log::Level::Warn, L"wsa", L"Android application mix unavailable");
             else if (line.front() == '+' && streams.size() < 10)
@@ -241,6 +248,8 @@ namespace vmex::wsa
                 if (label == std::string::npos) throw std::runtime_error("Invalid WSA label");
                 icons::CacheWsaIcon(Tag | uid, std::string_view(line).substr(icon, label-icon));
                 streams.try_emplace(uid, uid, strings::ToWide(line.substr(label+1)));
+                log::Logger::Instance().WriteFormat(log::Level::Info, L"wsa",
+                    L"Android stream opened uid={0}", { std::to_wstring(uid) });
             }
             else throw std::runtime_error("Unexpected WSA event");
         }

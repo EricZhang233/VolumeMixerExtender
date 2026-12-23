@@ -1,8 +1,11 @@
 import android.content.Context;
+import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioPlaybackConfiguration;
 import android.media.AudioRecord;
+import android.media.audiopolicy.AudioMix;
+import android.media.audiopolicy.AudioPolicy.AudioPolicyStatusListener;
 import android.os.Looper;
 import java.util.HashSet;
 import java.util.Set;
@@ -18,6 +21,18 @@ import java.util.Map;
 import java.nio.charset.StandardCharsets;
 
 public final class WsaAudio {
+    private static final long SINK_STARTUP_MS = 120;
+    private static final long IDLE_GRACE_MS = 500;
+    private static final int[] SYSTEM_USAGES = {
+        AudioAttributes.USAGE_NOTIFICATION,
+        AudioAttributes.USAGE_NOTIFICATION_EVENT,
+        AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_REQUEST,
+        AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT,
+        AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_DELAYED,
+        AudioAttributes.USAGE_NOTIFICATION_RINGTONE,
+        AudioAttributes.USAGE_ALARM,
+        AudioAttributes.USAGE_ASSISTANCE_SONIFICATION
+    };
     private static Context context() throws Exception {
         Looper.prepareMainLooper();
         Class<?> thread = Class.forName("android.app.ActivityThread");
@@ -53,7 +68,8 @@ public final class WsaAudio {
     private final Map<Integer, Route> routes = new HashMap<>();
     private final FileOutputStream output = new FileOutputStream(FileDescriptor.out);
     private final java.lang.reflect.Method uidMethod = AudioPlaybackConfiguration.class.getMethod("getClientUid");
-    private final java.lang.reflect.Method activeMethod = AudioPlaybackConfiguration.class.getMethod("isActive");
+    private final java.lang.reflect.Method playerState = AudioPlaybackConfiguration.class.getMethod("getPlayerState");
+    private final int started = AudioPlaybackConfiguration.class.getField("PLAYER_STATE_STARTED").getInt(null);
     private final Runnable refresh = this::rebalance;
     private int capacity = WsaPool.LIMIT;
 
@@ -62,10 +78,13 @@ public final class WsaAudio {
         manager = shell.getSystemService(AudioManager.class);
     }
 
-    private synchronized void send(String header, byte[] samples) {
+    private void send(String header) {
+        send((header + "\n").getBytes(StandardCharsets.UTF_8));
+    }
+
+    private synchronized void send(byte[] packet) {
         try {
-            output.write((header + "\n").getBytes(StandardCharsets.UTF_8));
-            if (samples != null) output.write(samples);
+            output.write(packet);
         } catch (java.io.IOException disconnected) {
             System.exit(0);
         }
@@ -79,7 +98,7 @@ public final class WsaAudio {
                 int uid = (int)uidMethod.invoke(player);
                 if (uid % 100000 < 10000 || systemUids.contains(uid)) continue;
                 prepared.add(uid);
-                if ((boolean)activeMethod.invoke(player)) active.add(uid);
+                if ((int)playerState.invoke(player) == started) active.add(uid);
             }
         } catch (ReflectiveOperationException error) {
             throw new IllegalStateException(error);
@@ -88,13 +107,13 @@ public final class WsaAudio {
         rebalance();
     }
 
-    private final class Route {
+    private final class Route extends AudioPolicyStatusListener {
         final WsaPool.App app;
         final Object policy;
         final AudioRecord record;
         final String description;
-        final Runnable pause = this::pause;
-        boolean transmitting;
+        final Runnable idle = this::stopStream;
+        boolean starting = true;
         boolean closed;
 
         Route(WsaPool.App item) throws Exception {
@@ -105,8 +124,8 @@ public final class WsaAudio {
             var info = packages.getApplicationInfo(names[0], 0);
             String label = info.loadLabel(packages).toString().replaceAll("\\p{Cntrl}", " ").trim();
             description = "+" + app.uid + " " + icon(info, packages) + " " + (label.isEmpty() ? names[0] : label);
-            Object mix = buildMix(app.uid);
-            policy = register(mix);
+            AudioMix mix = (AudioMix)buildMix(app.uid);
+            policy = register(mix, this);
             AudioRecord sink = null;
             try {
                 sink = (AudioRecord)policyClass("AudioPolicy").getMethod("createAudioRecordSink", policyClass("AudioMix"))
@@ -122,29 +141,48 @@ public final class WsaAudio {
             }
             app.resident = true;
             new Thread(this::capture, "vmex-" + app.uid).start();
+            handler.post(() -> handler.postDelayed(() -> {
+                if (closed) return;
+                if (!app.mixing && hasPlaybackDevice(mix)) onMixStateUpdate(mix);
+                starting = false;
+            }, SINK_STARTUP_MS));
         }
 
-        synchronized void update() {
-            if (app.active) {
-                handler.removeCallbacks(pause);
-                if (!transmitting) {
-                    send(description, null);
-                    transmitting = true;
-                    notifyAll();
-                }
-            } else if (transmitting && !handler.hasCallbacks(pause)) handler.postDelayed(pause, 180);
+        private boolean hasPlaybackDevice(AudioMix mix) {
+            for (var player : manager.getActivePlaybackConfigurations()) {
+                var device = player.getAudioDeviceInfo();
+                if (device != null && device.getAddress().equals(mix.getRegistration())) return true;
+            }
+            return false;
         }
 
-        synchronized void pause() {
-            if (transmitting) send("-" + app.uid, null);
-            transmitting = false;
+        @Override public synchronized void onMixStateUpdate(AudioMix mix) {
+            if (closed) return;
+            handler.removeCallbacks(idle);
+            if (mix.getMixState() == AudioMix.MIX_STATE_MIXING) {
+                if (app.mixing || (starting && !hasPlaybackDevice(mix))) return;
+                send(description);
+                app.mixing = true;
+                app.recent = SystemClock.elapsedRealtime();
+                notifyAll();
+            } else if (app.mixing) handler.postDelayed(idle, IDLE_GRACE_MS);
+        }
+
+        private synchronized void stopStream() {
+            if (!app.mixing) return;
+            app.mixing = false;
+            send("-" + app.uid);
+            if (!closed) {
+                app.stopped = SystemClock.elapsedRealtime();
+                handler.post(refresh);
+            }
         }
 
         synchronized void close() {
-            handler.removeCallbacks(pause);
-            pause();
             closed = true;
             app.resident = false;
+            handler.removeCallbacks(idle);
+            stopStream();
             notifyAll();
             record.stop();
             record.release();
@@ -152,22 +190,23 @@ public final class WsaAudio {
         }
 
         void capture() {
-            byte[] data = new byte[1920];
-            String header = "=" + app.uid;
+            byte[] header = ("=" + app.uid + "\n").getBytes(StandardCharsets.US_ASCII);
+            byte[] data = java.util.Arrays.copyOf(header, header.length + 1920);
             try {
                 for (;;) {
                     synchronized (this) {
-                        while (!closed && !transmitting) wait();
+                        while (!closed && !app.mixing) wait();
                         if (closed) return;
                     }
-                    int offset = 0;
+                    int offset = header.length;
                     while (offset < data.length) {
                         int count = record.read(data, offset, data.length - offset);
                         if (count <= 0) return;
                         offset += count;
                     }
                     synchronized (this) {
-                        if (transmitting) send(header, data);
+                        if (closed) return;
+                        if (app.mixing) send(data);
                     }
                 }
             } catch (InterruptedException interrupted) {
@@ -207,12 +246,11 @@ public final class WsaAudio {
                     return;
                 } catch (Exception unavailable) {
                     item.retryAt = now + 30000;
-                    send("!" + item.uid, null);
+                    send("!" + item.uid);
                     handler.post(refresh);
                     return;
                 }
             }
-            route.update();
         }
         long next = Long.MAX_VALUE;
         for (var app : pool.apps.values()) {
@@ -292,7 +330,7 @@ public final class WsaAudio {
             }
         }, handler);
         playback(manager.getActivePlaybackConfigurations());
-        send(".ready", null);
+        send(".ready");
         Looper.loop();
     }
 
@@ -306,6 +344,12 @@ public final class WsaAudio {
         Object filter = rules.getConstructor().newInstance();
         rules.getMethod("addMixRule", int.class, Object.class)
             .invoke(filter, rule.getField("RULE_MATCH_UID").getInt(null), uid);
+        var exclude = rules.getMethod("excludeRule", AudioAttributes.class, int.class);
+        int usageRule = rule.getField("RULE_MATCH_ATTRIBUTE_USAGE").getInt(null);
+        for (int usage : SYSTEM_USAGES) {
+            var attributes = new AudioAttributes.Builder().setUsage(usage).build();
+            exclude.invoke(filter, attributes, usageRule);
+        }
         Class<?> mixes = policyClass("AudioMix$Builder");
         Object builder = mixes.getConstructor(rule).newInstance(rules.getMethod("build").invoke(filter));
         AudioFormat format = new AudioFormat.Builder().setSampleRate(48000)
@@ -317,11 +361,12 @@ public final class WsaAudio {
 
     private static final class CapacityException extends Exception {}
 
-    private Object register(Object registered) throws Exception {
+    private Object register(Object registered, AudioPolicyStatusListener listener) throws Exception {
         Class<?> mix = policyClass("AudioMix");
         Class<?> policy = policyClass("AudioPolicy");
         Class<?> policies = policyClass("AudioPolicy$Builder");
         Object config = policies.getConstructor(Context.class).newInstance(shell);
+        policies.getMethod("setAudioPolicyStatusListener", AudioPolicyStatusListener.class).invoke(config, listener);
         policies.getMethod("addMix", mix).invoke(config, registered);
         Object routing = policies.getMethod("build").invoke(config);
         if ((int)AudioManager.class.getMethod("registerAudioPolicy", policy).invoke(manager, routing) != 0)

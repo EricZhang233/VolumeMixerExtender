@@ -15,6 +15,7 @@ final class WsaPool {
         boolean prepared;
         boolean foreground;
         boolean resident;
+        boolean mixing;
         boolean installed;
         long recent;
         long stopped = -HOLD;
@@ -24,6 +25,7 @@ final class WsaPool {
 
         int priority(long now) {
             if (foreground) return 7;
+            if (mixing) return 6;
             if (active) return resident ? 6 : 5;
             if (prepared && stopped < 0) return 4;
             if (now - stopped < HOLD) return 2;

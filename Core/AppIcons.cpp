@@ -14,7 +14,10 @@
 
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <cwctype>
+#include <optional>
+#include <vector>
 
 namespace vmex::icons
 {
@@ -95,6 +98,38 @@ namespace vmex::icons
             return {};
         }
 
+        std::optional<WICRect> IconCrop(IWICBitmap& bitmap)
+        {
+            UINT width{}, height{};
+            WICPixelFormatGUID format{};
+            if (FAILED(bitmap.GetSize(&width, &height)) || width != height || width < 16 || width > 256 ||
+                FAILED(bitmap.GetPixelFormat(&format)) ||
+                (format != GUID_WICPixelFormat32bppBGRA && format != GUID_WICPixelFormat32bppPBGRA))
+                return std::nullopt;
+
+            constexpr BYTE minimumAlpha = 96;
+            const UINT stride = width * 4;
+            std::vector<BYTE> pixels(stride * height);
+            if (FAILED(bitmap.CopyPixels(nullptr, stride, static_cast<UINT>(pixels.size()), pixels.data())))
+                return std::nullopt;
+
+            const int edge = static_cast<int>(width);
+            int inset = edge;
+            for (int y = 0; y < edge; ++y)
+                for (int x = 0; x < edge; ++x)
+                {
+                    if (pixels[y * stride + x * 4 + 3] < minimumAlpha) continue;
+                    inset = std::min({ inset, x, y, edge - 1 - x, edge - 1 - y });
+                    if (inset * 5 < edge) return std::nullopt;
+                }
+
+            const int content = edge - 2 * inset;
+            if (content < 4) return std::nullopt;
+            const int padding = (content + 11) / 12;
+            const int size = content + 2 * padding;
+            return WICRect{ inset - padding, inset - padding, size, size };
+        }
+
         Status EncodePng(const std::wstring& image, const std::wstring& applicationId, const std::filesystem::path& file)
         {
             Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
@@ -151,7 +186,8 @@ namespace vmex::icons
                 return Status::FromHResult(L"wic-frame-init", result);
             }
 
-            result = frame->WriteSource(bitmap.Get(), nullptr);
+            auto crop = IconCrop(*bitmap.Get());
+            result = frame->WriteSource(bitmap.Get(), crop ? &*crop : nullptr);
             if (FAILED(result))
             {
                 return Status::FromHResult(L"wic-write", result);
@@ -190,7 +226,7 @@ namespace vmex::icons
             }
 
             const auto source = applicationId.empty() ? image : L"app:" + applicationId + L"|" + image;
-            const auto target = directory / (CacheKey(L"icon-v2:" + source) + L".png");
+            const auto target = directory / (CacheKey(L"icon-v3:" + source) + L".png");
             if (platform::FileExists(target))
             {
                 pngFile = target.wstring();

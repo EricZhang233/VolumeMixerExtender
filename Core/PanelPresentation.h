@@ -152,6 +152,26 @@ namespace vmex::presentation
         bool showDriverName = true;
     };
 
+    [[nodiscard]] inline const audio::DeviceInfo* MatchSessionDevice(const DeviceSnapshot& devices, const std::wstring& name)
+    {
+        if (name.empty()) return nullptr;
+        const audio::DeviceInfo* match = nullptr;
+        int best = 0;
+        bool ambiguous = false;
+        for (const auto* group : { &devices.capture, &devices.render })
+            for (const auto& device : *group)
+            {
+                const auto equals = [&](const std::wstring& value) { return _wcsicmp(name.c_str(), value.c_str()) == 0; };
+                const int score = equals(device.id) || equals(device.friendlyName) ? 3 :
+                    equals(audio::ShortDeviceName(device.friendlyName)) ? 2 : equals(device.description) ? 1 : 0;
+                if (!score || score < best) continue;
+                ambiguous = score == best;
+                match = &device;
+                best = score;
+            }
+        return ambiguous ? nullptr : match;
+    }
+
     inline void SelectVisibleDefaults(DeviceSnapshot& snapshot, const DeviceSnapshot& previous,
                                       std::wstring_view monitor, EndpointBottomPreference isBottomPinned = nullptr,
                                       const DeviceSnapshot* displayed = nullptr)
