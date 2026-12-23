@@ -5,7 +5,7 @@
 #include "RecordingPanelState.h"
 #include "Strings.h"
 #include "TextService.h"
-#include "UserSettings.h"
+#include "UpdateNotifications.h"
 #include "Version.h"
 
 #include <windows.h>
@@ -26,7 +26,6 @@ namespace vmex::update
 {
     namespace
     {
-        constexpr std::wstring_view kLastCheck = L"UpdateLastCheckUtc";
         constexpr std::wstring_view kDownloadRoot = L"https://github.com/EricZhang233/VolumeMixerExtender/releases/download/";
 
         std::wstring PackageName(std::wstring_view version, bool installed)
@@ -56,13 +55,6 @@ namespace vmex::update
                 std::chrono::system_clock::now().time_since_epoch()).count());
         }
 
-        std::uint64_t LastCheck()
-        {
-            const auto stored = settings::ReadString(kLastCheck, L"0");
-            std::int64_t value = 0;
-            return strings::TryParseInt(stored, value) && value > 0 ? static_cast<std::uint64_t>(value) : 0;
-        }
-
         std::wstring MutexName()
         {
             return L"Local\\VmExt.Update.S" + std::to_wstring(platform::GetCurrentSessionId());
@@ -76,6 +68,31 @@ namespace vmex::update
             if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) return true;
             ::ReleaseMutex(mutex.value);
             return false;
+        }
+
+        void CleanPackages()
+        {
+            namespace fs = std::filesystem;
+            const auto cache = platform::GetCacheDirectory() / L"updater";
+            const auto attributes = GetFileAttributesW(cache.c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return;
+            std::error_code error;
+            for (const auto& entry : fs::directory_iterator(cache, error))
+            {
+                const auto& path = entry.path();
+                const auto stem = path.stem().wstring();
+                GUID token{};
+                const bool request = path.extension() == L".json" && stem.size() == 38 &&
+                    SUCCEEDED(CLSIDFromString(stem.c_str(), &token));
+                const bool package = (path.extension() == L".exe" || path.extension() == L".zip") &&
+                    stem.starts_with(L"package-") && stem.size() == 40 &&
+                    stem.find_first_not_of(L"0123456789abcdef", 8) == std::wstring::npos;
+                if ((!request && !package) || !entry.is_regular_file(error) || entry.is_symlink(error)) continue;
+                const auto modified = entry.last_write_time(error);
+                if (error || modified > fs::file_time_type::clock::now() - std::chrono::hours(1)) continue;
+                if (!fs::remove(path, error) && error)
+                    log::Logger::Instance().Write(log::Level::Warn, L"update", L"Stale update cleanup deferred");
+            }
         }
 
         void Report(const Status& result)
@@ -186,7 +203,10 @@ namespace vmex::update
                 const double size = asset.GetNamedNumber(L"size", 0);
                 if (url != std::wstring(kDownloadRoot) + tag + L"/" + name || !ValidDigest(digest) ||
                     size <= 0 || size > 1024.0 * 1024 * 1024 || std::floor(size) != size) continue;
-                selected = Release{ number, tag, url, digest, static_cast<std::uint64_t>(size) };
+                const auto title = release.GetNamedValue(L"name", JsonValue::CreateNullValue());
+                selected = Release{ number, tag, url, digest, static_cast<std::uint64_t>(size),
+                    title.ValueType() == JsonValueType::String ? strings::Trim(title.GetString().c_str()) : tag };
+                if (selected->title.empty()) selected->title = tag;
                 best = *version;
                 break;
             }
@@ -359,45 +379,66 @@ namespace vmex::update
 
     void Service::Start()
     {
-        if (m_worker.joinable()) return;
-        m_worker = std::jthread([this](std::stop_token stop)
+        if (m_worker.joinable() || platform::GetRegisteredUninstaller().empty()) return;
+        m_worker = std::jthread([](std::stop_token stop)
         {
-            auto retryAt = std::chrono::steady_clock::time_point::min();
-            Handle installer;
-            while (!stop.stop_requested())
+            try
             {
-                if (installer.value && ::WaitForSingleObject(installer.value, 0) != WAIT_TIMEOUT)
+                winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                struct Apartment { ~Apartment() { winrt::uninit_apartment(); } } apartment;
+                Notifications notifications;
+                std::uint64_t last = 0;
+                const auto start = std::chrono::steady_clock::now();
+                while (!stop.stop_requested())
                 {
-                    ::CloseHandle(std::exchange(installer.value, nullptr));
-                    retryAt = std::chrono::steady_clock::now() + std::chrono::minutes(15);
-                }
-                recording::PanelState panel;
-                const bool recordingActive = recording::PanelStateCache::Read(panel) &&
-                    (panel.recording.enabled || panel.recording.cleanupPending);
-                if (!installer.value && CheckDue(LastCheck(), Now()) &&
-                    std::chrono::steady_clock::now() >= retryAt && !UpdateInProgress())
-                {
-                    retryAt = std::chrono::steady_clock::now() + std::chrono::minutes(15);
-                    std::optional<Release> release;
-                    auto result = Check(release, stop);
-                    if (!stop.stop_requested())
+                    const auto action = notifications.actions->Wait(stop);
+                    if (stop.stop_requested()) break;
+                    try
                     {
-                        if (result && release && !recordingActive) result = Launch(*release, 0, &installer.value);
-                        else if (result && !release) settings::WriteString(kLastCheck, std::to_wstring(Now()));
-                        else if (result) log::Logger::Instance().Write(log::Level::Info, L"update", L"Update installation deferred while recording is active");
+                        const auto parts = strings::Split(action, L':');
+                        if (!action.empty())
+                        {
+                            if (parts.size() != 2 || !ParseVersion(parts[0])) continue;
+                            if (parts[1] == L"later" || parts[1] == L"ignore")
+                            {
+                                notifications.Remind(parts[0], parts[1] == L"ignore");
+                                continue;
+                            }
+                            if (parts[1] != L"install" && parts[1] != L"retry") continue;
+                        }
+                        if (UpdateInProgress()) continue;
+                        if (notifications.ConsumeFailure()) last = Now();
+                        if (action.empty() && (!CheckDue(last, Now()) ||
+                            std::chrono::steady_clock::now() - start < std::chrono::seconds(10))) continue;
+                        last = Now();
+                        CleanPackages();
+                        std::optional<Release> release;
+                        auto result = Check(release, stop);
+                        if (stop.stop_requested()) break;
+                        if (result && release && (action.empty() || release->version != parts[0]))
+                            notifications.Offer(*release);
+                        else if (!action.empty())
+                        {
+                            recording::PanelState panel;
+                            const bool active = recording::PanelStateCache::Read(panel) &&
+                                (panel.recording.enabled || panel.recording.cleanupPending);
+                            if (result && release && !active) result = Launch(*release);
+                            if (!result || !release || active) notifications.Failed(parts[0], active);
+                        }
                         Report(result);
                     }
+                    catch (const winrt::hresult_error& error) { Report(Status::FromHResult(L"update-toast", error.code())); }
+                    catch (const std::exception& error) { Report(Status::Failed(strings::ToWide(error.what()))); }
                 }
-                std::unique_lock lock(m_mutex);
-                m_wake.wait_for(lock, stop, std::chrono::seconds(30), [] { return false; });
             }
+            catch (const winrt::hresult_error& error) { Report(Status::FromHResult(L"update-registration", error.code())); }
+            catch (const std::exception& error) { Report(Status::Failed(strings::ToWide(error.what()))); }
         });
     }
 
     void Service::Stop()
     {
         m_worker.request_stop();
-        m_wake.notify_all();
         if (m_worker.joinable()) m_worker.join();
     }
 }

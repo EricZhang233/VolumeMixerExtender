@@ -8,7 +8,7 @@
 
 namespace vmex::update
 {
-    inline constexpr std::uint64_t kCheckIntervalSeconds = 12 * 60 * 60;
+    inline constexpr std::uint64_t kCheckIntervalSeconds = 6 * 60 * 60;
 
     struct Release final
     {
@@ -17,6 +17,7 @@ namespace vmex::update
         std::wstring url;
         std::wstring digest;
         std::uint64_t size = 0;
+        std::wstring title;
     };
 
     [[nodiscard]] std::optional<std::array<unsigned, 4>> ParseVersion(std::wstring_view value);
@@ -59,7 +60,5 @@ namespace vmex::update
 
     private:
         std::jthread m_worker;
-        std::mutex m_mutex;
-        std::condition_variable_any m_wake;
     };
 }

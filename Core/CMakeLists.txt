@@ -49,6 +49,7 @@ add_library(vmex_core SHARED
     UninstallService.cpp
     UserSettings.cpp
     UpdateService.cpp
+    UpdateNotifications.cpp
 )
 
 set_target_properties(vmex_core PROPERTIES
@@ -63,6 +64,7 @@ target_include_directories(vmex_core
 
 target_link_libraries(vmex_core PUBLIC
     advapi32
+    gdiplus
     ole32
     oleaut32
     mmdevapi

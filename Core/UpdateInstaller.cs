@@ -403,7 +403,7 @@ public static class UpdateRuntime
                 var current = FileVersionInfo.GetVersionInfo(UpdateTransaction.Contained(physical, "vmex_core.dll"));
                 if (UpdateTransaction.Normalize(target) <= new Version(current.FileMajorPart, current.FileMinorPart, current.FileBuildPart, current.FilePrivatePart))
                     throw new InvalidDataException("UPDATE_NOT_NEWER");
-                manager = OpenManager(request.managerProcessId, root);
+                manager = request.managerProcessId == 0 && installed ? FindClient("vmex_manager", root) : OpenManager(request.managerProcessId, root);
                 using var operation = Logger.Value.StartOperation("update", "Install " + target);
                 Log("Downloading update version=" + target);
                 using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(35));
@@ -446,6 +446,21 @@ public static class UpdateRuntime
                 Log("Silent update completed version=" + target);
                 return 0;
             }
+            catch (Exception error) when (installed && installDirectory != null)
+            {
+                try
+                {
+                    var result = Path.Combine(Cache, "update-failure.yaml");
+                    string temporary = result + "." + Guid.NewGuid().ToString("N");
+                    string data = "version: " + target + "\n";
+                    if (error is SetupFailure failure) data += "exitCode: " + failure.Code.ToString(CultureInfo.InvariantCulture) + "\n";
+                    File.WriteAllText(temporary, data);
+                    if (File.Exists(result)) File.Replace(temporary, result, null);
+                    else File.Move(temporary, result);
+                }
+                catch (Exception failure) { Log("Update failure handoff failed", failure, FileLog.Level.Warn); }
+                throw;
+            }
             finally { mutex.ReleaseMutex(); }
         }
         catch (Exception error) { Log("Silent update failed", error, FileLog.Level.Error); return 3; }
@@ -462,8 +477,10 @@ public static class UpdateRuntime
                 finally { manager.Dispose(); }
             }
             candidate?.Dispose();
-            try { if (packagePath != null) File.Delete(packagePath); } catch { }
-            try { File.Delete(requestPath); } catch { }
+            try { if (packagePath != null) File.Delete(packagePath); }
+            catch (Exception e) { Log("Package cleanup deferred", e, FileLog.Level.Warn); }
+            try { File.Delete(requestPath); }
+            catch (Exception e) { Log("Request cleanup deferred", e, FileLog.Level.Warn); }
             if (Logger.IsValueCreated) Logger.Value.Dispose();
         }
     }
@@ -477,24 +494,34 @@ public static class UpdateRuntime
         return string.Equals(ResolveRoot(location), ResolveRoot(root), StringComparison.OrdinalIgnoreCase);
     }
 
+    private sealed class SetupFailure : IOException
+    {
+        internal readonly int Code;
+        internal SetupFailure(int code) : base("UPDATE_SETUP_FAILED:" + code) => Code = code;
+    }
+
     private static void ApplySetup(Stream package, string packagePath, string digest, string root, Version target,
         Process? manager, CancellationToken cancellation)
     {
         if (!UpdateTransaction.Verify(package, digest)) throw new InvalidDataException("UPDATE_HASH_MISMATCH");
         UpdateTransaction.ValidateBinary(packagePath, target);
+        var metadata = FileVersionInfo.GetVersionInfo(packagePath);
+        if (metadata.ProductName != "VolumeMixerExtender" || metadata.CompanyName != "EricSoft" ||
+            metadata.FileDescription != "VolumeMixerExtender Setup" || metadata.ProductVersion != target.ToString())
+            throw new InvalidDataException("UPDATE_SETUP_IDENTITY");
         WaitForClients(root, cancellation, manager);
         cancellation.ThrowIfCancellationRequested();
         using var host = FindClient("vmex", root);
-        StopCore(root, forUpdate: true);
         try
         {
+            StopCore(root, forUpdate: true);
             using var setup = Process.Start(new ProcessStartInfo(packagePath)
             {
                 Arguments = "--update --unattended --in-use close --directory \"" + root + "\" --sha256 " + digest,
                 WorkingDirectory = Path.GetDirectoryName(packagePath), UseShellExecute = false, CreateNoWindow = true
             }) ?? throw new IOException("UPDATE_SETUP_LAUNCH");
             setup.WaitForExit();
-            if (setup.ExitCode != 0) throw new IOException("UPDATE_SETUP_FAILED:" + setup.ExitCode);
+            if (setup.ExitCode != 0) throw new SetupFailure(setup.ExitCode);
         }
         finally
         {

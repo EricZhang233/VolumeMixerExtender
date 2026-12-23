@@ -85,7 +85,7 @@ add_custom_target(vmex_updater
     BYPRODUCTS "${VMEX_UPDATER_EXECUTABLE}"
     VERBATIM)
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/generated/$<CONFIG>/UpdaterPayload.rc"
-    CONTENT "200 RCDATA \"${VMEX_UPDATER_EXECUTABLE}\"\n")
+    CONTENT "200 RCDATA \"${VMEX_UPDATER_EXECUTABLE}\"\n199 RCDATA \"${CMAKE_SOURCE_DIR}/ico.png\"\n")
 
 add_subdirectory(Core)
 target_sources(vmex_core PRIVATE "${CMAKE_BINARY_DIR}/generated/$<CONFIG>/UpdaterPayload.rc")

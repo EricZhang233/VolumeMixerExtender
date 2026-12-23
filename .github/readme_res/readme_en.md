@@ -47,7 +47,7 @@
 *   🧹 **One-click clear**: the left footer slot returns all apps to the default device and clears saved application volume preferences, restoring them to 100%; endpoint volume stays unchanged.
 *   🪟 **Independent manager**: the footer gear opens a WPF manager; custom and system pages remain switchable, and the manager exits when closed.
 *   🚀 **Background host**. `vmex.exe` runs as a single instance and integrates with the shell.
-*   🔄 **Silent updates**. The host checks GitHub for stable releases every 12 hours and verifies the downloaded Setup. After the host stops, ESI upgrades the registered installation and retains user settings.
+*   🔄 **Update notifications**. The installed host checks GitHub for stable releases at startup and every 6 hours. Windows notifications show the version and release title. Update now, postpone for 24 hours, or skip this version. After confirmation, the updater downloads and verifies Setup for an in-place ESI upgrade. If the upgrade fails, the host offers a retry notification. Manual checks remain available in the manager.
 
 ---
 

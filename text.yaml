@@ -51,6 +51,24 @@ manager.uninstall.confirm: 将退出程序并清除开机启动、本程序配�
 manager.uninstall.done: 卸载完成，程序文件已保留，可手动删除解压目录。
 manager.missing: 找不到管理器，请重新解压完整程序包。音量面板仍可正常使用。
 update.current: 当前没有可安装的更新
+update.toast.title: VolumeMixerExtender 已发现 v{0}更新
+update.toast.install: 立即更新
+update.toast.later: 稍后提醒
+update.toast.ignore: 忽略此版本
+update.toast.retry: 重试
+update.toast.failure: VolumeMixerExtender 更新失败
+update.toast.failed: 更新未完成，请稍后重试。
+update.toast.setup: 安装程序已退出，错误码为 {0}。请重试或手动安装。
+update.toast.recording: 录制模式正在使用中，请结束录制后重试。
+update.toast.title.en: VolumeMixerExtender update available (v{0})
+update.toast.install.en: Update now
+update.toast.later.en: Remind me later
+update.toast.ignore.en: Skip this version
+update.toast.retry.en: Retry
+update.toast.failure.en: VolumeMixerExtender update failed
+update.toast.failed.en: Update failed. Try again later.
+update.toast.setup.en: Setup exited with code {0}. Retry or install the update manually.
+update.toast.recording.en: Recording mode is active. Stop recording and retry.
 audio.state.active: 活动
 audio.state.disabled: 已禁用
 audio.state.not-present: 不存在

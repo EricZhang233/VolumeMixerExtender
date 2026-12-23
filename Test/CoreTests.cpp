@@ -1201,8 +1201,8 @@ namespace
         Require(ParseVersion(L"1.2.10") > ParseVersion(L"1.2.9.9"), "Update ordering must compare numeric components");
         Require(!ParseVersion(L"1.2") && !ParseVersion(L"1.2.3.4.5") && !ParseVersion(L"1.2.65536") &&
             !ParseVersion(L"1.2.3/evil"), "Invalid versions must not become installation paths");
-        Require(CheckDue(0, 100) && !CheckDue(100, 43299) && CheckDue(100, 43300) && CheckDue(200, 100),
-            "Update checks must respect twelve hours and recover from a clock moving backwards");
+        Require(CheckDue(0, 100) && !CheckDue(100, 21699) && CheckDue(100, 21700) && CheckDue(200, 100),
+            "Update checks must respect six hours and recover from a clock moving backwards");
         Require(!ValidDigest(L"") && !ValidDigest(L"sha256:abc") && ValidDigest(L"sha256:" + std::wstring(64, L'a')),
             "Update packages require a complete SHA256 digest");
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
@@ -1212,7 +1212,7 @@ namespace
         {
             const auto name = std::wstring(L"VolumeMixerExtender_") + (setup ? L"Setup_" : L"") + version +
                 (setup ? L".exe" : L".zip");
-            return L"{\"tag_name\":\"v" + version + L"\",\"draft\":" + (draft ? L"true" : L"false") +
+            return L"{\"name\":\"Audio & mixer\",\"tag_name\":\"v" + version + L"\",\"draft\":" + (draft ? L"true" : L"false") +
                 L",\"prerelease\":" + (prerelease ? L"true" : L"false") + L",\"assets\":[{\"name\":\"" + name +
                 L"\",\"browser_download_url\":\"" + host + L"EricZhang233/VolumeMixerExtender/releases/download/v" + version +
                 L"/" + name + L"\",\"size\":123,\"digest\":" + digest + L"}]}";
@@ -1222,7 +1222,7 @@ namespace
             L"," + release(L"9.0.0", false, true, hash) + L"," + release(L"8.0.0", false, false, L"null") +
             L"," + release(L"7.0.0", false, false, hash, L"https://attacker.invalid/") + L"]";
         const auto stable = SelectRelease(json, L"1.0.1");
-        Require(stable && stable->version == L"1.2.0",
+        Require(stable && stable->version == L"1.2.0" && stable->title == L"Audio & mixer",
             "Only stable releases with a complete hash and the official download URL may be installed");
         Require(!SelectRelease(json, L"1.2.0"), "Updates must never downgrade, reinstall or accept prereleases");
         Require(!SelectRelease(json, L"1.0.1", true), "An ESI installation must not use a portable ZIP to update");
