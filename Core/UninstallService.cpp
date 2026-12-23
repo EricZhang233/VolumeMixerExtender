@@ -22,11 +22,10 @@ namespace vmex::uninstall
         wchar_t imagePath[MAX_PATH] = {};
         DWORD length = ARRAYSIZE(imagePath);
         const bool identified = ::QueryFullProcessImageNameW(process, 0, imagePath, &length) != FALSE;
-        const std::wstring imageName = identified ? std::wstring(imagePath, length) : std::wstring();
-        constexpr std::wstring_view kShellHostSuffix = L"ShellHost.exe";
-        const bool isShellHost = imageName.size() >= kShellHostSuffix.size() &&
-            _wcsicmp(imageName.c_str() + imageName.size() - kShellHostSuffix.size(),
-                     kShellHostSuffix.data()) == 0;
+        wchar_t systemDirectory[MAX_PATH] = {};
+        const auto size = ::GetSystemDirectoryW(systemDirectory, ARRAYSIZE(systemDirectory));
+        const bool isShellHost = identified && size && size < ARRAYSIZE(systemDirectory) &&
+            _wcsicmp(imagePath, (std::wstring(systemDirectory) + L"\\ShellHost.exe").c_str()) == 0;
         if (!isShellHost)
         {
             ::CloseHandle(process);

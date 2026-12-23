@@ -75,7 +75,7 @@ namespace vmex::management
             return IsHostImage(image, platform::GetApplicationDirectory());
         }
 
-        Status StopUnlocked(bool forUpdate = false, DWORD timeoutMs = 10000, bool releaseModules = false)
+        Status StopUnlocked(bool forUpdate = false, DWORD timeoutMs = 10000)
         {
             if (host::HostPresence::IsRunning())
             {
@@ -96,7 +96,8 @@ namespace vmex::management
                 if (::WaitForSingleObject(process.value, timeoutMs) != WAIT_OBJECT_0)
                     return Status::Failed(L"host-exit-timeout");
             }
-            return StopInjection(forUpdate || releaseModules);
+            const auto stopped = StopInjection();
+            return stopped ? ReleaseInjectedModules() : stopped;
         }
 
         Status Launch(std::wstring_view file)
@@ -259,15 +260,19 @@ namespace vmex::management
         return link;
     }
 
-    Status StopInjection(bool releaseModules)
+    Status StopInjection()
     {
         auto& app = App::Instance();
         const auto recording = app.StopRecording();
         if (!recording) return recording;
         app.StopMonitoring();
-        if (!releaseModules) return Status::Ok();
+        return Status::Ok();
+    }
+
+    Status ReleaseInjectedModules()
+    {
         inject::State state;
-        const auto queried = app.Injection().QueryState(state);
+        const auto queried = App::Instance().Injection().QueryState(state);
         if (!queried) return queried;
         if (!state.tapLoaded && !state.launcherLoaded) return Status::Ok();
         const auto result = uninstall::TerminateShellHost(state.target.processId);
@@ -305,7 +310,7 @@ namespace vmex::management
         const auto state = Query();
         if (!state.running || !state.injected)
         {
-            const auto stopped = StopUnlocked(false, 70000, true);
+            const auto stopped = StopUnlocked(false, 70000);
             if (!stopped) return Report(L"reinject", stopped);
             const auto started = StartUnlocked();
             if (!started) return Report(L"reinject", started);
@@ -365,7 +370,7 @@ namespace vmex::management
                 const bool applied = autostart::AutostartEntry::Disable(error);
                 return Report(L"uninstall-autostart", applied ? Status::Ok() : Status::Failed(error));
             }
-            Status StopHost() override { return Report(L"uninstall-stop", StopUnlocked(false, 10000, true)); }
+            Status StopHost() override { return Report(L"uninstall-stop", StopUnlocked()); }
             Status ResetAudioPreferences() override
             {
                 const auto restored = recording::RestoreCableEndpoints();

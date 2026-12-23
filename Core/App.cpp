@@ -340,6 +340,10 @@ namespace vmex
         m_impl->recordingPanel.Stop();
         m_impl->recordingMode.reset();
         m_impl->recordingBackend.reset();
+        const auto released = management::ReleaseInjectedModules();
+        if (!released)
+            log::Logger::Instance().WriteFormat(
+                log::Level::Error, kChannel, L"ShellHost cleanup failed detail={0}", { released.detail });
         m_impl->presence.Release();
         log::Logger::Instance().Write(log::Level::Info, kChannel, L"Background host stopped");
     }
