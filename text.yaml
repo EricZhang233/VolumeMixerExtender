@@ -21,8 +21,8 @@ manager.reinject: 尝试重新注入
 manager.reinjecting: 正在重新注入，请稍候…
 manager.reinject.done: 音量面板已重新就绪。
 manager.reinject.hint: 会先退出录制模式，重新启动后台程序并重试面板接管。系统声音面板可能短暂重启。
-manager.panel.hint: 可从控制中心音量设置或快捷键[Win+Shift+V]进入。
-manager.panel.hint.icons: 可从控制中心 {0} 或快捷键[ {1}+{2}+V ]进入。
+manager.panel.hint: 可从控制中心音量设置或快捷键[Win+Ctrl+V]进入。
+manager.panel.hint.icons: 可从控制中心 {0} 或快捷键[ {1}+Ctrl+V ]进入。
 manager.panel.pending: 面板尚未完成接管，请稍后重试。
 manager.settings: 设置
 manager.extensions: 拓展
@@ -39,9 +39,6 @@ manager.update.download: 下载更新
 manager.update.available: 存在软件更新
 manager.update.restarting: 软件即将重启完成更新
 manager.update.installFailed: 更新未完成，请查看日志后重试。
-manager.startmenu: 注册到开始菜单
-manager.startmenu.done: 已注册到开始菜单，可在开始菜单中找到管理器。
-manager.uninstall: 卸载并清理
 manager.ready: 关闭窗口后仍可使用音量面板。
 manager.working: 正在完成操作，请稍候…
 manager.failed: 操作未完成：{0}
@@ -50,8 +47,6 @@ manager.injection: 面板接管
 manager.injected: 已就绪
 manager.pending: 未接管或正在等待系统面板
 manager.stop.confirm: 将退出后台程序并恢复系统声音面板。开机启动与用户数据会保留。完成后管理器也会关闭。是否继续？
-manager.uninstall.confirm: 将退出程序并清除开机启动、本程序配置、日志及缓存，同时清除当前用户全部应用的音频设备重定向与保存的音量偏好，包括其他工具设置的偏好。应用音量将恢复为 100%，系统主音量和设备总音量不变。系统声音面板可能短暂重启。程序文件保留。是否继续卸载？
-manager.uninstall.done: 卸载完成，程序文件已保留，可手动删除解压目录。
 manager.missing: 找不到管理器，请重新解压完整程序包。音量面板仍可正常使用。
 update.current: 当前没有可安装的更新
 update.toast.title: VolumeMixerExtender 已发现 v{0}更新

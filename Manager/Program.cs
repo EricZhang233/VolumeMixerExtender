@@ -227,10 +227,6 @@ internal sealed class ManagerWindow : Window
             AddAction(button);
             return button;
         }
-        AddLink("manager.startmenu", 9);
-        var uninstall = new Button { Content = Core.Text("manager.uninstall") };
-        uninstall.Click += async (_, _) => { if (Confirm("manager.uninstall", "manager.uninstall.confirm")) await Execute(7); };
-        AddAction(uninstall);
         AddLink("manager.logs", 5);
         var project = AddLink("manager.project", 6);
         softwareUpdate.Content = Core.Text("manager.update.check");
@@ -305,7 +301,7 @@ internal sealed class ManagerWindow : Window
                         throw new InvalidOperationException("Recording information must use the same tooltip for hover and click");
                     Preview(recordingTip, "recording-info");
                     recordingTip.IsOpen = false;
-                    if (softwareUpdate.TranslatePoint(new Point(), links).Y > 1 ||
+                    if (links.Children.Count != 3 || softwareUpdate.TranslatePoint(new Point(), links).Y > 1 ||
                         softwareUpdate.TranslatePoint(new Point(), links).X <= project.TranslatePoint(new Point(), links).X ||
                         Math.Abs(softwareUpdate.TranslatePoint(new Point(softwareUpdate.ActualWidth, 0), links).X - links.ActualWidth) > 1 ||
                         links.Children.Cast<Button>().Any(button => Math.Abs(button.ActualWidth - softwareUpdate.ActualWidth) > 1))
@@ -378,11 +374,11 @@ internal sealed class ManagerWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(hint, hint.Text);
         hint.ToolTip = hint.Text;
         var font = new FontFamily("Segoe Fluent Icons");
-        var glyphs = new[] { '\uF4C3', '\uE752' };
+        const char volumeGlyph = '\uF4C3';
         if (!new Typeface(font, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal).TryGetGlyphTypeface(out var typeface) ||
-            glyphs.Any(glyph => !typeface.CharacterToGlyphMap.ContainsKey(glyph))) return hint;
+            !typeface.CharacterToGlyphMap.ContainsKey(volumeGlyph)) return hint;
         hint.Text = string.Empty;
-        foreach (var part in Regex.Split(Core.Text("manager.panel.hint.icons"), @"(\{[012]\})"))
+        foreach (var part in Regex.Split(Core.Text("manager.panel.hint.icons"), @"(\{[01]\})"))
         {
             if (part == "{1}")
             {
@@ -394,8 +390,8 @@ internal sealed class ManagerWindow : Window
                 windows.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "TextBrush");
                 hint.Inlines.Add(new InlineUIContainer(windows) { BaselineAlignment = BaselineAlignment.Center });
             }
-            else if (part == "{0}" || part == "{2}")
-                hint.Inlines.Add(new Run(glyphs[part == "{0}" ? 0 : 1].ToString())
+            else if (part == "{0}")
+                hint.Inlines.Add(new Run(volumeGlyph.ToString())
                 { FontFamily = font, FontSize = 14, BaselineAlignment = BaselineAlignment.Center });
             else hint.Inlines.Add(new Run(part));
         }
@@ -697,15 +693,9 @@ internal sealed class ManagerWindow : Window
             else
             {
                 SetFeedback(error.ToString());
-                if (action is 2 or 7)
+                if (action == 2)
                 {
-                    if (action == 7) MessageBox.Show(this, Core.Text("manager.uninstall.done"), Title, MessageBoxButton.OK, MessageBoxImage.Information);
                     busy = false; Close(); return;
-                }
-                if (action == 9)
-                {
-                    MessageBox.Show(this, Core.Text("manager.startmenu.done"), Title, MessageBoxButton.OK, MessageBoxImage.Information);
-                    return;
                 }
             }
             if (action is 10 or 11)

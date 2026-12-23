@@ -1312,7 +1312,8 @@ namespace
     {
         vmex::text::TextService text;
         Require(text.Attach(vmex::text::CreateEmbeddedTextSource()).IsOk(), "Text resources unavailable");
-        for (const auto key : { L"manager.title", L"manager.stop.confirm", L"manager.uninstall.confirm", L"manager.missing",
+        for (const auto key : { L"manager.title", L"manager.stop.confirm", L"manager.panel.hint", L"manager.panel.hint.icons", L"manager.missing",
+                               L"manager.logs", L"manager.project",
                                L"manager.update.check", L"manager.update.download", L"manager.update.available", L"manager.update.restarting",
                                  L"manager.panel", L"manager.panel.pending",
                                  L"page.footer.settings" })
