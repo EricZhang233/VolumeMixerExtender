@@ -57,7 +57,7 @@ extern "C" __declspec(dllexport) void VmexManagerVersion(wchar_t* buffer, int ca
 
 extern "C" __declspec(dllexport) int VmexManagerQuery(int* values, int count) noexcept
 {
-    if (!values || count != 6) return vmex::kCodeInvalidArguments;
+    if (!values || (count != 6 && count != 7)) return vmex::kCodeInvalidArguments;
     struct Com final
     {
         HRESULT result = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -70,6 +70,7 @@ extern "C" __declspec(dllexport) int VmexManagerQuery(int* values, int count) no
         const int data[] = { state.running, state.responsive, state.injected, state.autostart,
                              state.showDriverName, static_cast<int>(state.processId) };
         std::copy_n(data, 6, values);
+        if (count == 7) values[6] = state.wsaEnabled;
         return vmex::kCodeOk;
     }
     catch (...) { return vmex::kCodeFailed; }
@@ -96,6 +97,7 @@ extern "C" __declspec(dllexport) int VmexManagerExecute(int action, int value, w
         case 11: result = vmex::recording::UninstallDriver(); break;
         case 12: result = vmex::management::StopHost(true); break;
         case 13: result = vmex::management::RetryInjection(); break;
+        case 14: result = vmex::management::SetWsaEnabled(value != 0); break;
         default: result = vmex::Status::InvalidArguments(L"management-action"); break;
         }
     }

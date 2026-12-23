@@ -203,6 +203,7 @@ namespace vmex::management
         }
         result.autostart = autostart::AutostartEntry::IsEnabled();
         result.showDriverName = settings::ReadBool(settings::kShowDriverName, true);
+        result.wsaEnabled = settings::ReadBool(settings::kWsaEnabled, true);
         return result;
     }
 
@@ -331,6 +332,15 @@ namespace vmex::management
         const bool applied = settings::WriteBool(settings::kShowDriverName, enabled) &&
             settings::ReadBool(settings::kShowDriverName, !enabled) == enabled;
         return Report(L"show-driver-name", applied ? Status::Ok() : Status::Failed(L"settings-write"));
+    }
+
+    Status SetWsaEnabled(bool enabled)
+    {
+        Operation operation;
+        if (!operation.Locked()) return Status::Failed(L"management-busy");
+        const bool applied = settings::WriteBool(settings::kWsaEnabled, enabled) &&
+            settings::ReadBool(settings::kWsaEnabled, !enabled) == enabled;
+        return Report(L"wsa-support", applied ? Status::Ok() : Status::Failed(L"settings-write"));
     }
 
     Status RegisterStartMenu()

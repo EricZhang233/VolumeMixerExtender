@@ -11,6 +11,7 @@ namespace vmex::settings
     inline constexpr std::wstring_view kRootKey = L"Software\\EricSoft\\VolumeMixerExtender";
 
     inline constexpr std::wstring_view kShowDriverName = L"ShowDriverName";
+    inline constexpr std::wstring_view kWsaEnabled = L"WsaEnabled";
 
     [[nodiscard]] bool ReadBool(std::wstring_view name, bool fallback);
     [[nodiscard]] std::int32_t ReadInt(std::wstring_view name, std::int32_t fallback);

@@ -12,6 +12,7 @@ namespace vmex::management
         bool autostart = false;
         bool showDriverName = true;
         std::uint32_t processId = 0;
+        bool wsaEnabled = true;
     };
 
     struct HostLink final
@@ -42,6 +43,7 @@ namespace vmex::management
     Status OpenProject();
     Status SetAutostart(bool enabled);
     Status SetShowDriverName(bool enabled);
+    Status SetWsaEnabled(bool enabled);
     Status RegisterStartMenu();
     Status Uninstall();
     Status StopInjection();

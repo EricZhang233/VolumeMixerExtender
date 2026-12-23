@@ -3,6 +3,9 @@
 #include "ApplicationIdentity.h"
 #include "Logger.h"
 #include "Platform.h"
+#include "WsaBridge.h"
+#include <fstream>
+#include <wincrypt.h>
 
 #include <windows.h>
 #include <objbase.h>
@@ -223,8 +226,45 @@ namespace vmex::icons
         return Extract(image.wstring(), cacheRoot, pngFile);
     }
 
+    static std::filesystem::path WsaIcon(const std::filesystem::path& root, std::uint32_t id)
+    {
+        return root / kIconsDirectory / (L"wsa-" + std::to_wstring(id) + L".png");
+    }
+
+    void CacheWsaIcon(std::uint32_t id, std::string_view encoded)
+    {
+        const auto target = WsaIcon(platform::GetCacheDirectory(), id);
+        std::error_code error;
+        std::vector<BYTE> png(32768);
+        DWORD size = DWORD(png.size());
+        if (encoded.empty() || !CryptStringToBinaryA(encoded.data(), DWORD(encoded.size()), CRYPT_STRING_BASE64,
+            png.data(), &size, nullptr, nullptr) || size < 24 || memcmp(png.data(), "\x89PNG\r\n\x1a\n", 8))
+        {
+            std::filesystem::remove(target, error);
+            return;
+        }
+        std::filesystem::create_directories(target.parent_path(), error);
+        if (error) return;
+        auto draft = target;
+        draft += L".new";
+        std::ofstream output(draft, std::ios::binary);
+        output.write(reinterpret_cast<const char*>(png.data()), size);
+        output.close();
+        if (!output || !MoveFileExW(draft.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING))
+        {
+            std::filesystem::remove(draft, error);
+            log::Logger::Instance().Write(log::Level::Warn, kChannel, L"Android icon cache update failed");
+        }
+    }
+
     Status FileForProcess(std::uint32_t processId, const std::filesystem::path& cacheRoot, std::wstring& pngFile)
     {
+        if (wsa::IsApp(processId))
+        {
+            const auto path = WsaIcon(cacheRoot, processId);
+            pngFile = platform::FileExists(path) ? path.wstring() : std::wstring();
+            return pngFile.empty() ? Status::Failed(L"wsa-icon") : Status::Ok();
+        }
         if (processId == 0)
         {
             pngFile.clear();

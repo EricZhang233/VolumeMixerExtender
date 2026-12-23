@@ -25,6 +25,9 @@ manager.panel.hint: 可从控制中心音量设置或快捷键[Win+Shift+V]进�
 manager.panel.hint.icons: 可从控制中心 {0} 或快捷键[ {1}+{2}+V ]进入。
 manager.panel.pending: 面板尚未完成接管，请稍后重试。
 manager.settings: 设置
+manager.extensions: 拓展
+manager.wsa: Windows subsystem for Android 支持
+manager.wsa.hint: 分别调节 Android 应用的音量和输出设备。
 manager.driver.hint: 下次打开音量面板时生效，无需重启程序。
 manager.maintenance: 维护
 manager.logs: 打开日志目录
@@ -75,6 +78,8 @@ audio.state.not-present: 不存在
 audio.state.unplugged: 未插入
 audio.state.all: 全部
 audio.session.system_sounds: 系统声音
+audio.session.android: "{0} · Android"
+audio.session.android_system: System · Android
 audio.session.unknown_app: 未知应用
 autostart.error.exe_missing: 找不到 {0}，拒绝注册（否则会得到一个永远跑不起来的自启项）
 autostart.error.write_failed: 自启项写入失败 (error={0})

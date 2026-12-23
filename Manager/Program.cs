@@ -79,7 +79,7 @@ internal sealed class ManagerWindow : Window
     private readonly Button softwareUpdate = new();
     private readonly TextBlock driverStatus = new(), driverRestart, driverHint;
     private readonly Button installDriver = new(), uninstallDriver = new();
-    private readonly CheckBox autostart = new(), driver = new();
+    private readonly CheckBox autostart = new(), driver = new(), wsa = new() { IsChecked = true };
     private readonly StackPanel body = new();
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer releaseFocusTimer = new() { Interval = TimeSpan.FromSeconds(10) };
@@ -162,6 +162,9 @@ internal sealed class ManagerWindow : Window
         body.Children.Add(Setting("\uE7F4", "page.toggle.showDriverName", "manager.driver.hint", driver));
         autostart.Click += async (_, _) => { if (!updating) await Execute(3, autostart.IsChecked == true ? 1 : 0); };
         driver.Click += async (_, _) => { if (!updating) await Execute(4, driver.IsChecked == true ? 1 : 0); };
+        body.Children.Add(Label("manager.extensions", 14, FontWeights.SemiBold));
+        body.Children.Add(Setting("\uE8EA", "manager.wsa", "manager.wsa.hint", wsa));
+        wsa.Click += async (_, _) => { if (!updating) await Execute(14, wsa.IsChecked == true ? 1 : 0); };
         body.Children.Add(Label("manager.maintenance", 14, FontWeights.SemiBold));
         var driverCard = new Grid();
         driverCard.ColumnDefinitions.Add(new());
@@ -455,7 +458,7 @@ internal sealed class ManagerWindow : Window
 
     private async Task ReadState(bool passive = false)
     {
-        var values = new int[6];
+        var values = new int[7];
         if (await Task.Run(() => Core.VmexManagerQuery(values, values.Length)) != 0) throw new InvalidOperationException(Core.Text("manager.unresponsive"));
         if (passive && busy) return;
         Present(values);
@@ -486,7 +489,12 @@ internal sealed class ManagerWindow : Window
 
     private void Present(int[] values)
     {
-        running = values[0] != 0; updating = true; autostart.IsChecked = values[3] != 0; driver.IsChecked = values[4] != 0; updating = false;
+        running = values[0] != 0;
+        updating = true;
+        autostart.IsChecked = values[3] != 0;
+        driver.IsChecked = values[4] != 0;
+        wsa.IsChecked = values.Length < 7 || values[6] != 0;
+        updating = false;
         status.Text = Core.Text(!running ? "manager.state.stopped" : values[2] != 0 ? "manager.panel.ready" : "manager.panel.preparing");
         retryInjection = running && values[2] == 0;
         panel.Content = Core.Text(retryInjection ? "manager.reinject" : "manager.panel");

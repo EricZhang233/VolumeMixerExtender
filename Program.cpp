@@ -1,4 +1,5 @@
 #include "App.h"
+#include "WsaBridge.h"
 #include "Runtime.h"
 #include "RecordingGuard.h"
 #include "RecordingDriverService.h"
@@ -29,7 +30,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         return vmex::kCodeFailed;
     }
 
+    auto wsa = vmex::wsa::Start();
     app.WaitForShutdown();
+    wsa = {};
     app.StopServing();
     app.Shutdown();
     return vmex::kCodeOk;

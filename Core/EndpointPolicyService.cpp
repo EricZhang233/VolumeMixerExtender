@@ -58,6 +58,8 @@ namespace vmex::audio
                     return Status::InvalidArguments(L"process-id");
                 }
 
+                if (flow == DataFlow::Render && wsa::IsApp(processId))
+                    return wsa::SetRoute(processId, deviceId) ? Status::Ok() : Status::Failed(L"wsa-route");
                 if (!detail::SetPersistedEndpointForRole(ToFlow(flow), processId, ToRole(role), std::wstring(deviceId)))
                 {
                     log::Logger::Instance().WriteFormat(
@@ -79,6 +81,11 @@ namespace vmex::audio
                     return Status::InvalidArguments(L"process-id");
                 }
 
+                if (flow == DataFlow::Render && wsa::IsApp(processId))
+                {
+                    deviceId = wsa::Route(processId);
+                    return Status::Ok();
+                }
                 if (!detail::GetPersistedEndpointForRole(ToFlow(flow), processId, ToRole(role), deviceId))
                 {
                     deviceId.clear();

@@ -202,6 +202,7 @@ namespace vmex::tap::page
         PGXC::StackPanel appRows{nullptr};
         std::map<std::wstring, AppRowMotion> appRowMotions;
         PGXC::TextBlock volumeLabel{nullptr};
+        PGXC::TextBlock captureName{nullptr};
         std::optional<presentation::DeviceSnapshot> renderedDevices;
         std::vector<std::shared_ptr<AppRowBinding>> rows;
         PGX::DispatcherTimer settleTimer{nullptr};
@@ -1330,6 +1331,19 @@ namespace vmex::tap::page
         }
     }
 
+    inline void UpdateCaptureName(ContextPtr const& context)
+    {
+        if (!context->captureName) return;
+        const auto& devices = context->data->capture;
+        const auto selected = std::find_if(devices.begin(), devices.end(),
+            [&](const auto& device) { return device.id == context->data->defaultCapture; });
+        const auto name = selected == devices.end() ? std::wstring() :
+            audio::DisplayDeviceName(*selected, Settings().showDriverName);
+        context->captureName.Text(winrt::hstring(name));
+        PGXC::ToolTipService::SetToolTip(context->captureName,
+            name.empty() ? nullptr : winrt::box_value(winrt::hstring(name)));
+    }
+
     inline PGXC::StackPanel BuildVolumeLayer(ContextPtr const& context)
     {
         PGXC::StackPanel layer;
@@ -1341,6 +1355,7 @@ namespace vmex::tap::page
         layer.Children().Append(context->renderRows);
 
         context->captureRows = nullptr;
+        context->captureName = nullptr;
         if (context->data->capture.empty()) return layer;
 
         PGXC::Grid head = Row(44);
@@ -1350,7 +1365,21 @@ namespace vmex::tap::page
 
         std::wstring caption = text::Embedded().ResolveFormat(
             L"page.capture.caption", { std::to_wstring(context->data->capture.size()) });
-        PGXC::StackPanel block = NameBlock(caption, std::wstring());
+        PGXC::Grid block;
+        block.VerticalAlignment(PGX::VerticalAlignment::Center);
+        PGXC::ColumnDefinition titleColumn;
+        titleColumn.Width(PGX::GridLengthHelper::Auto());
+        block.ColumnDefinitions().Append(titleColumn);
+        block.ColumnDefinitions().Append(PGXC::ColumnDefinition());
+        block.Children().Append(Text(winrt::hstring(caption), 13));
+        context->captureName = Text(L"", 13);
+        context->captureName.Visibility(Settings().inputExpanded ? PGX::Visibility::Collapsed : PGX::Visibility::Visible);
+        context->captureName.Opacity(0.65);
+        context->captureName.TextAlignment(PGX::TextAlignment::Right);
+        context->captureName.Margin(PGX::ThicknessHelper::FromLengths(8, 0, 12, 0));
+        PGXC::Grid::SetColumn(context->captureName, 1);
+        block.Children().Append(context->captureName);
+        UpdateCaptureName(context);
         PGXC::Grid::SetColumn(block, 1);
         head.Children().Append(block);
 
@@ -1391,11 +1420,12 @@ namespace vmex::tap::page
         PGXC::StackPanel group;
         group.Children().Append(head);
         group.Children().Append(viewport);
-        head.Tapped([arrow, viewport, rows, active]
+        head.Tapped([arrow, viewport, rows, active, captureName = context->captureName]
             (PGF::IInspectable const&, PGX::Input::TappedRoutedEventArgs const&)
         {
             const bool expanded = !Settings().inputExpanded;
             Settings().inputExpanded = expanded;
+            captureName.Visibility(expanded ? PGX::Visibility::Collapsed : PGX::Visibility::Visible);
             arrow.Text(expanded ? L"\xE70E" : L"\xE70D");
             AnimateInputDevices(viewport, rows, active, expanded);
         });
@@ -1528,32 +1558,30 @@ namespace vmex::tap::page
         return context->redirects.emplace(appKey, std::wstring()).first->second;
     }
 
-    [[nodiscard]] inline std::wstring RedirectTargetName(ContextPtr const& context, const std::wstring& appKey)
+    [[nodiscard]] inline const wchar_t* RouteGlyph(const audio::DeviceInfo& device)
     {
-        const std::wstring& selected = RedirectSelection(context, appKey);
-        if (selected.empty())
-        {
-            return std::wstring();
-        }
-
-        for (const auto& device : context->data->routingRender)
-        {
-            if (device.id == selected)
-            {
-                return audio::DisplayDeviceName(device, Settings().showDriverName);
-            }
-        }
-
-        return selected;
+        const auto choice = audio::ResolveDeviceIcon(device.recommendedIcon, settings::ReadDeviceIcon(device.id));
+        return kEndpointIcons[static_cast<std::size_t>(choice)].glyph;
     }
 
     struct RouteLine final
     {
         PGXC::Grid row{nullptr};
         PGXC::TextBlock name{nullptr};
+        PGXC::TextBlock icon{nullptr};
 
-        void Update(std::wstring const& target) const
+        void Update(ContextPtr const& context, std::wstring const& appKey) const
         {
+            auto target = RedirectSelection(context, appKey);
+            icon.Visibility(PGX::Visibility::Collapsed);
+            for (const auto& device : context->data->routingRender)
+            {
+                if (device.id != target) continue;
+                target = audio::DisplayDeviceName(device, Settings().showDriverName);
+                icon.Text(RouteGlyph(device));
+                icon.Visibility(PGX::Visibility::Visible);
+                break;
+            }
             name.Text(winrt::hstring(target));
 
             if (target.empty())
@@ -1584,7 +1612,8 @@ namespace vmex::tap::page
 
         const auto accent = AccentBrush();
 
-        PGXC::TextBlock arrow = Text(L"\x2192", 11);
+        PGXC::TextBlock arrow = Glyph(L"", 12, kEndpointIconFont);
+        line.icon = arrow;
         arrow.Opacity(0.75);
         arrow.Foreground(accent);
         arrow.Margin(PGX::ThicknessHelper::FromLengths(0, 0, 5, 0));
@@ -1598,13 +1627,13 @@ namespace vmex::tap::page
         line.row.Children().Append(name);
         line.name = name;
 
-        line.Update(RedirectTargetName(context, appKey));
+        line.Update(context, appKey);
         Log(L"Application route app={0} target={1}", { appKey, std::wstring(line.name.Text()) });
         return line;
     }
 
     [[nodiscard]] inline PGXC::ComboBox MakeRedirectCombo(ContextPtr const& context, const audio::AppSessionInfo& session,
-                                                        std::function<void(std::wstring const&)> onPicked)
+                                                        RouteLine route)
     {
         PGXC::ComboBox combo;
         combo.HorizontalAlignment(PGX::HorizontalAlignment::Stretch);
@@ -1625,7 +1654,15 @@ namespace vmex::tap::page
         {
             const auto& device = context->data->routingRender[i];
             PGXC::ComboBoxItem item;
-            item.Content(winrt::box_value(winrt::hstring(audio::DisplayDeviceName(device, Settings().showDriverName))));
+            PGXC::StackPanel content;
+            content.Orientation(PGXC::Orientation::Horizontal);
+            const auto icon = Glyph(RouteGlyph(device), 14, kEndpointIconFont);
+            icon.Margin(PGX::ThicknessHelper::FromLengths(0, 0, 8, 0));
+            content.Children().Append(icon);
+            const auto label = winrt::hstring(audio::DisplayDeviceName(device, Settings().showDriverName));
+            content.Children().Append(Text(label, 13));
+            item.Content(content);
+            PGXAU::AutomationProperties::SetName(item, label);
             item.Tag(winrt::box_value(winrt::hstring(device.id)));
             combo.Items().Append(item);
 
@@ -1646,7 +1683,7 @@ namespace vmex::tap::page
         {
             Log(L"Application route menu closed app={0}", { appKey });
         });
-        combo.SelectionChanged([snapshot, processId, appKey, context, onPicked](PGF::IInspectable const& sender,
+        combo.SelectionChanged([snapshot, processId, appKey, context, route](PGF::IInspectable const& sender,
                                                                              PGXC::SelectionChangedEventArgs const&)
         {
             if (auto self = sender.try_as<PGXC::ComboBox>())
@@ -1658,7 +1695,7 @@ namespace vmex::tap::page
                     Log(L"Application route selected pid={0} target={1}", { std::to_wstring(processId), L"default" });
                     SendSetRedirect(processId, std::wstring());
                     ScheduleSettleSync(context);
-                    onPicked(std::wstring());
+                    route.Update(context, appKey);
                     return;
                 }
 
@@ -1669,7 +1706,7 @@ namespace vmex::tap::page
                     Log(L"Application route selected pid={0} target={1}", { std::to_wstring(processId), snapshot[position].friendlyName });
                     SendSetRedirect(processId, snapshot[position].id);
                     ScheduleSettleSync(context);
-                    onPicked(audio::DisplayDeviceName(snapshot[position], Settings().showDriverName));
+                    route.Update(context, appKey);
                 }
             }
         });
@@ -1885,8 +1922,7 @@ namespace vmex::tap::page
             {
                 if (!*comboRef)
                 {
-                    *comboRef = MakeRedirectCombo(context, session,
-                        [route](std::wstring const& target) { route.Update(target); });
+                    *comboRef = MakeRedirectCombo(context, session, route);
                     redirectPanel.Children().Append(*comboRef);
                 }
                 volumeHost.Opacity(0);
@@ -2243,6 +2279,7 @@ namespace vmex::tap::page
             Settings().recordingMode ? L"page.label.listenOutput" : L"page.section.volume")));
         UpdateEndpointRows(context->renderRows, context->data->render);
         UpdateEndpointRows(context->captureRows, context->data->capture);
+        UpdateCaptureName(context);
     }
 
     inline void StopPageWork(ContextPtr const& context)
@@ -2273,6 +2310,7 @@ namespace vmex::tap::page
         context->captureRows = nullptr;
         context->appRows = nullptr;
         context->volumeLabel = nullptr;
+        context->captureName = nullptr;
         context->recordingFeedback = nullptr;
         context->slotLeft = nullptr;
         context->slotEdit = nullptr;
@@ -2326,6 +2364,7 @@ namespace vmex::tap::page
         context->captureRows = nullptr;
         context->appRows = nullptr;
         context->volumeLabel = nullptr;
+        context->captureName = nullptr;
         context->renderedDevices.reset();
         RefreshFooter(context);
         Log(L"Page mounted page=2 name=system");

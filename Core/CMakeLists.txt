@@ -50,7 +50,31 @@ add_library(vmex_core SHARED
     UserSettings.cpp
     UpdateService.cpp
     UpdateNotifications.cpp
+    WsaBridge.cpp
+    WsaAdb.cpp
 )
+
+find_package(Java 17 REQUIRED COMPONENTS Development)
+set(android_sdk "$ENV{ANDROID_HOME}" CACHE PATH "Android SDK")
+file(GLOB android_platforms "${android_sdk}/platforms/android-*/android.jar")
+file(GLOB android_tools "${android_sdk}/build-tools/*/lib/d8.jar")
+list(SORT android_platforms COMPARE NATURAL ORDER DESCENDING)
+list(SORT android_tools COMPARE NATURAL ORDER DESCENDING)
+list(GET android_platforms 0 android_jar)
+list(GET android_tools 0 d8_jar)
+set(wsa_dir "${CMAKE_CURRENT_BINARY_DIR}/wsa")
+file(MAKE_DIRECTORY "${wsa_dir}")
+add_custom_command(OUTPUT "${wsa_dir}/classes.dex"
+    COMMAND "${Java_JAVAC_EXECUTABLE}" --release 17 -classpath "${android_jar}" -d "${wsa_dir}/classes" "${CMAKE_CURRENT_SOURCE_DIR}/WsaAudio.java" "${CMAKE_CURRENT_SOURCE_DIR}/WsaPool.java"
+    COMMAND "${Java_JAR_EXECUTABLE}" cf "${wsa_dir}/audio.jar" -C "${wsa_dir}/classes" .
+    COMMAND "${Java_JAVA_EXECUTABLE}" -cp "${d8_jar}" com.android.tools.r8.D8 --lib "${android_jar}" --min-api 33 --output "${wsa_dir}" "${wsa_dir}/audio.jar"
+    COMMAND "${CMAKE_COMMAND}" -E touch "${wsa_dir}/Audio.rc"
+    DEPENDS WsaAudio.java WsaPool.java VERBATIM)
+file(GENERATE OUTPUT "${wsa_dir}/Audio.rc" CONTENT "207 RCDATA \"${wsa_dir}/classes.dex\"\n")
+add_custom_target(vmex_wsa DEPENDS "${wsa_dir}/classes.dex")
+add_dependencies(vmex_core vmex_wsa)
+target_sources(vmex_core PRIVATE "${wsa_dir}/Audio.rc" "${wsa_dir}/classes.dex")
+target_link_libraries(vmex_core PRIVATE ws2_32 iphlpapi ncrypt)
 
 set_target_properties(vmex_core PROPERTIES
     WINDOWS_EXPORT_ALL_SYMBOLS ON

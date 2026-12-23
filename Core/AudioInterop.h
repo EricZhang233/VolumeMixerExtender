@@ -22,6 +22,8 @@
 #include <memory>
 
 #include "ApplicationIdentity.h"
+#include "WsaBridge.h"
+#include "UserSettings.h"
 #include "AudioTypes.h"
 #include "Logger.h"
 #include "TextService.h"
@@ -726,6 +728,19 @@ inline bool EnumSessionsOnce(const std::wstring& devId, std::vector<Session>& ou
             applicationName = AudioSessionDisplayName(sc.get());
         s.name = SessionDisplayName(path, s.systemSounds, fallback, applicationName);
         s.key = SessionGroupKey(s.pid, s.systemSounds, path);
+        GUID group{};
+        if (SUCCEEDED(sc->GetGroupingParam(&group)) && wsa::IsGroup(group))
+        {
+            if (state != AudioSessionStateActive) continue;
+            s.pid = group.Data1;
+            s.key = L"wsa:" + std::to_wstring(s.pid);
+            s.name = AudioSessionDisplayName(sc.get());
+        }
+        else if (std::wstring_view(applicationId).substr(0, applicationId.find(L'!')) == wsa::PackageFamily &&
+            settings::ReadBool(settings::kWsaEnabled, true))
+        {
+            s.name = text::Embedded().Resolve(L"audio.session.android_system");
+        }
         out.push_back(std::move(s));
     }
     if (discarded != 0)
