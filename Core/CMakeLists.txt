@@ -76,5 +76,6 @@ target_link_libraries(vmex_core PUBLIC
     uuid
     version
     windowscodecs
+    winhttp
     WindowsApp.lib
 )

@@ -17,7 +17,6 @@
     <Reference Include="System.Net.Http" />
     <Reference Include="System.Web.Extensions" />
     <Compile Include="../../Core/UpdateInstaller.cs" Link="UpdateInstaller.cs" />
-    <Compile Include="../../Core/EricSoftServicesUpdateClient.cs" Link="EricSoftServicesUpdateClient.cs" />
     <Compile Include="../../Core/UpdateLog.cs" Link="UpdateLog.cs" />
   </ItemGroup>
   <Target Name="CleanManagedIntermediate" AfterTargets="Clean" Condition="'$(_CleaningWithoutRebuilding)' != 'false'">

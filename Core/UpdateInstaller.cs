@@ -5,6 +5,8 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
@@ -407,8 +409,7 @@ public static class UpdateRuntime
                 using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(35));
                 packagePath = Path.Combine(Path.GetDirectoryName(requestPath)!, "package-" + Guid.NewGuid().ToString("N") +
                     (installed ? ".exe" : ".zip"));
-                EricSoftServices.Clients.UpdateClient.DownloadAsync("VolumeMixerExtender", new Uri(request.url),
-                    request.size, request.digest, packagePath, _ => { }, deadline.Token).GetAwaiter().GetResult();
+                Download(request, packagePath, deadline.Token).GetAwaiter().GetResult();
                 using var package = new FileStream(packagePath, FileMode.Open, FileAccess.Read, FileShare.Read);
                 if (installed)
                 {
@@ -611,6 +612,51 @@ public static class UpdateRuntime
         }
         catch (Exception error) { Log("Interrupted update recovery failed", error, FileLog.Level.Error); return 3; }
         finally { if (Logger.IsValueCreated) Logger.Value.Dispose(); }
+    }
+
+    private static async Task Download(Request request, string path, CancellationToken token)
+    {
+        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+        using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("VolumeMixerExtender-Updater");
+        using var total = CancellationTokenSource.CreateLinkedTokenSource(token);
+        total.CancelAfter(TimeSpan.FromMinutes(30));
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(total.Token);
+        string url = request.url;
+        for (int redirect = 0; redirect < 6; ++redirect)
+        {
+            var uri = new Uri(url);
+            if (uri.Scheme != "https" || !new[] { "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com" }
+                .Contains(uri.Host, StringComparer.OrdinalIgnoreCase)) throw new InvalidDataException("UPDATE_DOWNLOAD_URL");
+            idle.CancelAfter(TimeSpan.FromSeconds(60));
+            using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, idle.Token).ConfigureAwait(false);
+            if ((int)response.StatusCode >= 300 && (int)response.StatusCode < 400)
+            {
+                url = new Uri(uri, response.Headers.Location ?? throw new IOException("UPDATE_REDIRECT")).AbsoluteUri;
+                continue;
+            }
+            response.EnsureSuccessStatusCode();
+            using var abort = idle.Token.Register(() => response.Dispose());
+            if (response.Content.Headers.ContentLength is long length && length != request.size) throw new InvalidDataException("UPDATE_SIZE");
+            using var body = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true);
+            byte[] buffer = new byte[81920];
+            long received = 0;
+            for (;;)
+            {
+                idle.CancelAfter(TimeSpan.FromSeconds(60));
+                int count = await body.ReadAsync(buffer, 0, buffer.Length, idle.Token).ConfigureAwait(false);
+                if (count == 0) break;
+                received += count;
+                if (received > request.size) throw new InvalidDataException("UPDATE_SIZE");
+                await file.WriteAsync(buffer, 0, count, idle.Token).ConfigureAwait(false);
+            }
+            if (received != request.size) throw new InvalidDataException("UPDATE_SIZE");
+            file.Flush(true);
+            return;
+        }
+        throw new IOException("UPDATE_REDIRECT_LIMIT");
     }
 
     private static bool SameDirectory(Process process, string root)

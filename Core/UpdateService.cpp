@@ -11,8 +11,10 @@
 #include <windows.h>
 #include <objbase.h>
 #include <shellapi.h>
+#include <winhttp.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
+#include <atomic>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -37,6 +39,15 @@ namespace vmex::update
         {
             HANDLE value = nullptr;
             ~Handle() { if (value && value != INVALID_HANDLE_VALUE) ::CloseHandle(value); }
+        };
+
+        struct HttpHandle final
+        {
+            std::atomic<HINTERNET> value;
+            explicit HttpHandle(HINTERNET handle) : value(handle) {}
+            ~HttpHandle() { Close(); }
+            void Close() { if (const auto handle = value.exchange(nullptr)) ::WinHttpCloseHandle(handle); }
+            HINTERNET Get() const { return value.load(); }
         };
 
         std::uint64_t Now()
@@ -75,77 +86,42 @@ namespace vmex::update
 
         std::wstring Fetch(std::stop_token stop)
         {
-            wchar_t folder[32768]{};
-            DWORD bytes = sizeof(folder);
-            if (::RegGetValueW(HKEY_LOCAL_MACHINE,
-                L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EricSoftServices",
-                L"InstallLocation", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, folder, &bytes) != ERROR_SUCCESS
-                || !std::filesystem::path(folder).is_absolute()) throw std::runtime_error("update-service-missing");
-            const auto executable = std::filesystem::path(folder) / L"EricSoftServices.exe";
-            std::wstring command = L"\"" + executable.wstring() + L"\" release-page VolumeMixerExtender 1";
-            SECURITY_ATTRIBUTES inherit{ sizeof(inherit), nullptr, TRUE };
-            Handle read, write;
-            Handle io{ ::CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
-                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) };
-            if (io.value == INVALID_HANDLE_VALUE || !::CreatePipe(&read.value, &write.value, &inherit, 0))
-                throw std::runtime_error("update-service-pipe");
-            SIZE_T attributeBytes = 0;
-            ::InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeBytes);
-            std::vector<std::byte> storage(attributeBytes);
-            auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-            if (!::InitializeProcThreadAttributeList(attributes, 1, 0, &attributeBytes))
-                throw std::runtime_error("update-service-attributes");
-            struct DeleteAttributes { LPPROC_THREAD_ATTRIBUTE_LIST value; ~DeleteAttributes() { ::DeleteProcThreadAttributeList(value); } } cleanup{ attributes };
-            HANDLE inherited[]{ io.value, write.value };
-            if (!::UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr, nullptr))
-                throw std::runtime_error("update-service-handles");
-            STARTUPINFOEXW startup{};
-            startup.StartupInfo.cb = sizeof(startup);
-            startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-            startup.StartupInfo.hStdInput = io.value;
-            startup.StartupInfo.hStdOutput = write.value;
-            startup.StartupInfo.hStdError = io.value;
-            startup.lpAttributeList = attributes;
-            PROCESS_INFORMATION child{};
-            if (!::CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, TRUE,
-                CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, executable.parent_path().c_str(), &startup.StartupInfo, &child))
-                throw std::runtime_error("update-service-launch");
-            Handle process{ child.hProcess }, thread{ child.hThread };
-            ::CloseHandle(std::exchange(write.value, nullptr));
-            struct StopProcess
-            {
-                HANDLE value;
-                ~StopProcess() { if (::WaitForSingleObject(value, 0) == WAIT_TIMEOUT) ::TerminateProcess(value, 1); }
-            } terminate{ process.value };
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+            HttpHandle session(::WinHttpOpen(L"VolumeMixerExtender-Updater", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+            if (!session.Get()) throw std::runtime_error("update-http-session");
+            ::WinHttpSetTimeouts(session.Get(), 5000, 5000, 5000, 5000);
+            HttpHandle connection(::WinHttpConnect(session.Get(), L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0));
+            if (!connection.Get()) throw std::runtime_error("update-http-connect");
+            HttpHandle request(::WinHttpOpenRequest(connection.Get(), L"GET",
+                L"/repos/EricZhang233/VolumeMixerExtender/releases?per_page=100", nullptr, WINHTTP_NO_REFERER,
+                WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
+            if (!request.Get()) throw std::runtime_error("update-http-request");
+            std::stop_callback cancel(stop, [&request] { request.Close(); });
+            if (stop.stop_requested()) throw std::runtime_error("update-cancelled");
+            DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+            ::WinHttpSetOption(request.Get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof(redirects));
+            const auto started = std::chrono::steady_clock::now();
+            if (!::WinHttpSendRequest(request.Get(), L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n",
+                static_cast<DWORD>(-1), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) || stop.stop_requested() ||
+                !::WinHttpReceiveResponse(request.Get(), nullptr)) throw std::runtime_error("update-http-response");
+            DWORD status = 0, bytes = sizeof(status);
+            if (!::WinHttpQueryHeaders(request.Get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                WINHTTP_HEADER_NAME_BY_INDEX, &status, &bytes, WINHTTP_NO_HEADER_INDEX) || status != 200)
+                throw std::runtime_error("update-http-status");
             std::string body;
             char buffer[16384];
             for (;;)
             {
-                if (stop.stop_requested() || std::chrono::steady_clock::now() >= deadline)
-                    throw std::runtime_error("update-service-timeout");
-                DWORD available = 0;
-                if (!::PeekNamedPipe(read.value, nullptr, 0, nullptr, &available, nullptr))
-                {
-                    if (::GetLastError() == ERROR_BROKEN_PIPE && ::WaitForSingleObject(process.value, 1000) == WAIT_OBJECT_0) break;
-                    throw std::runtime_error("update-service-response");
-                }
-                if (available == 0)
-                {
-                    ::WaitForSingleObject(process.value, 50);
-                    continue;
-                }
+                if (stop.stop_requested() || std::chrono::steady_clock::now() - started > std::chrono::seconds(30))
+                    throw std::runtime_error("update-http-timeout");
                 DWORD received = 0;
-                if (!::ReadFile(read.value, buffer, (std::min)(available, static_cast<DWORD>(sizeof(buffer))), &received, nullptr))
-                    throw std::runtime_error("update-service-read");
+                if (!::WinHttpReadData(request.Get(), buffer, sizeof(buffer), &received))
+                    throw std::runtime_error("update-http-read");
+                if (!received) break;
                 body.append(buffer, received);
                 if (body.size() > 4 * 1024 * 1024) throw std::runtime_error("update-metadata-size");
             }
-            DWORD exitCode = 0;
-            const auto header = body.find('\n', 4);
-            if (!::GetExitCodeProcess(process.value, &exitCode) || exitCode || !body.starts_with("200\n") || header == std::string::npos)
-                throw std::runtime_error("update-service-status");
-            return strings::ToWide(body.substr(header + 1));
+            return strings::ToWide(body);
         }
     }
 
