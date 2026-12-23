@@ -7,6 +7,4 @@
 namespace vmex::tap
 {
     void AttachLoggingOnce();
-
-    void ProvideInitData(const wchar_t* config);
 }

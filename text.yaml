@@ -49,7 +49,7 @@ manager.unresponsive: 暂时无法连接后台程序，请稍候重试。
 manager.injection: 面板接管
 manager.injected: 已就绪
 manager.pending: 未接管或正在等待系统面板
-manager.stop.confirm: 将退出后台程序，系统声音面板可能短暂重启。开机启动与用户数据会保留。完成后管理器也会关闭。是否继续？
+manager.stop.confirm: 将退出后台程序并恢复系统声音面板。开机启动与用户数据会保留。完成后管理器也会关闭。是否继续？
 manager.uninstall.confirm: 将退出程序并清除开机启动、本程序配置、日志及缓存，同时清除当前用户全部应用的音频设备重定向与保存的音量偏好，包括其他工具设置的偏好。应用音量将恢复为 100%，系统主音量和设备总音量不变。系统声音面板可能短暂重启。程序文件保留。是否继续卸载？
 manager.uninstall.done: 卸载完成，程序文件已保留，可手动删除解压目录。
 manager.missing: 找不到管理器，请重新解压完整程序包。音量面板仍可正常使用。

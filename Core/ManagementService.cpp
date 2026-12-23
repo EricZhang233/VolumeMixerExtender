@@ -75,7 +75,7 @@ namespace vmex::management
             return IsHostImage(image, platform::GetApplicationDirectory());
         }
 
-        Status StopUnlocked(bool forUpdate = false, DWORD timeoutMs = 10000)
+        Status StopUnlocked(bool forUpdate = false, DWORD timeoutMs = 10000, bool releaseModules = false)
         {
             if (host::HostPresence::IsRunning())
             {
@@ -96,7 +96,7 @@ namespace vmex::management
                 if (::WaitForSingleObject(process.value, timeoutMs) != WAIT_OBJECT_0)
                     return Status::Failed(L"host-exit-timeout");
             }
-            return StopInjection();
+            return StopInjection(forUpdate || releaseModules);
         }
 
         Status Launch(std::wstring_view file)
@@ -259,12 +259,13 @@ namespace vmex::management
         return link;
     }
 
-    Status StopInjection()
+    Status StopInjection(bool releaseModules)
     {
         auto& app = App::Instance();
         const auto recording = app.StopRecording();
         if (!recording) return recording;
         app.StopMonitoring();
+        if (!releaseModules) return Status::Ok();
         inject::State state;
         const auto queried = app.Injection().QueryState(state);
         if (!queried) return queried;
@@ -304,7 +305,7 @@ namespace vmex::management
         const auto state = Query();
         if (!state.running || !state.injected)
         {
-            const auto stopped = StopUnlocked(false, 70000);
+            const auto stopped = StopUnlocked(false, 70000, true);
             if (!stopped) return Report(L"reinject", stopped);
             const auto started = StartUnlocked();
             if (!started) return Report(L"reinject", started);
@@ -364,7 +365,7 @@ namespace vmex::management
                 const bool applied = autostart::AutostartEntry::Disable(error);
                 return Report(L"uninstall-autostart", applied ? Status::Ok() : Status::Failed(error));
             }
-            Status StopHost() override { return Report(L"uninstall-stop", StopUnlocked()); }
+            Status StopHost() override { return Report(L"uninstall-stop", StopUnlocked(false, 10000, true)); }
             Status ResetAudioPreferences() override
             {
                 const auto restored = recording::RestoreCableEndpoints();

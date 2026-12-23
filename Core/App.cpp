@@ -496,7 +496,7 @@ namespace vmex
             const auto result = management::StopInjection();
             if (result.IsOk())
             {
-                log::Logger::Instance().Write(log::Level::Info, kPipeChannel, L"ShellHost stopped; background host exiting");
+                log::Logger::Instance().Write(log::Level::Info, kPipeChannel, L"Panel monitoring stopped; background host exiting");
                 ::SetEvent(ShutdownEvent());
             }
             else

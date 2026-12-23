@@ -46,5 +46,5 @@ namespace vmex::management
     Status SetWsaEnabled(bool enabled);
     Status RegisterStartMenu();
     Status Uninstall();
-    Status StopInjection();
+    Status StopInjection(bool releaseModules = false);
 }

@@ -1,4 +1,6 @@
 #include "InjectionMonitor.h"
+#include "InjectionContract.h"
+#include "Platform.h"
 
 #include "Logger.h"
 
@@ -39,7 +41,9 @@ namespace vmex::inject
         }
 
         m_stopRequested.store(false);
-        m_stopEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!m_stopEvent)
+            m_stopEvent = ::CreateEventW(nullptr, TRUE, FALSE, TapStopEventName(platform::GetCurrentSessionId()).c_str());
+        if (m_stopEvent) ::ResetEvent(m_stopEvent);
         m_thread = std::thread([this]() { Loop(); });
 
         log::Logger::Instance().WriteFormat(
@@ -108,6 +112,18 @@ namespace vmex::inject
                 Record(injected, status.IsOk() && !injected.tapReady ? Status::Failed(L"tap-not-ready") : status);
             }
 
+            const auto state = Snapshot();
+            if (m_stopEvent && state.tapReady)
+            {
+                const auto process = ::OpenProcess(SYNCHRONIZE, FALSE, state.target.processId);
+                if (process)
+                {
+                    HANDLE events[]{m_stopEvent, process};
+                    const auto result = ::WaitForMultipleObjects(2, events, FALSE, INFINITE);
+                    ::CloseHandle(process);
+                    if (result != WAIT_FAILED) continue;
+                }
+            }
             if (m_stopEvent != nullptr)
             {
                 ::WaitForSingleObject(static_cast<HANDLE>(m_stopEvent), m_pollIntervalMs);

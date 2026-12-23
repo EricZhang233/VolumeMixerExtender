@@ -32,6 +32,7 @@
 #include <winrt/Windows.UI.Xaml.Automation.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
+#include <winrt/Windows.UI.Xaml.Data.h>
 #include <winrt/Windows.UI.Xaml.Input.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Media.Animation.h>
@@ -56,21 +57,6 @@
 #include <vector>
 
 extern int TapPageSendPipe(const char* line);
-
-struct FooterMount final
-{
-    winrt::Windows::UI::Xaml::UIElement systemItem{nullptr};
-    winrt::Windows::UI::Xaml::Controls::Grid row{nullptr};
-    bool ok = false;
-    const char* reason = "";
-};
-
-extern FooterMount TapPageMountFooterRow(winrt::Windows::UI::Xaml::FrameworkElement const& footer,
-                                        std::vector<winrt::Windows::UI::Xaml::FrameworkElement> const& items);
-
-extern void TapPageDumpTree(winrt::Windows::UI::Xaml::DependencyObject const& root, int maxDepth);
-
-extern std::wstring TapPageDescribeNode(winrt::Windows::UI::Xaml::DependencyObject const& node);
 
 namespace vmex::tap::page
 {
@@ -117,10 +103,6 @@ namespace vmex::tap::page
         int page = 0;
         bool inputExpanded = false;
 
-        bool expectSoundPage = false;
-        unsigned long long expectTick = 0;
-
-        audio::IAudioDeviceWatcher* watcher = nullptr;
         std::weak_ptr<Context> live;
     };
 
@@ -165,26 +147,51 @@ namespace vmex::tap::page
         PGXM::SolidColorBrush selectedOutline;
     };
 
-    struct Context;
     using ContextPtr = std::shared_ptr<Context>;
     using presentation::MeterClock;
     using MeterUpdate = std::function<void(const presentation::MeterFrame&)>;
+
+    struct NativeVisibility final
+    {
+        PGF::IInspectable local{nullptr};
+        PGX::Data::Binding binding{nullptr};
+        bool hidden = false;
+
+        void SetHidden(PGX::FrameworkElement const& element, bool hide)
+        {
+            if (hide == hidden) return;
+            const auto property = PGX::UIElement::VisibilityProperty();
+            if (hide)
+            {
+                const auto expression = element.GetBindingExpression(property);
+                binding = expression ? expression.ParentBinding() : nullptr;
+                local = element.ReadLocalValue(property);
+                element.Visibility(PGX::Visibility::Collapsed);
+            }
+            else
+            {
+                if (binding) element.SetBinding(property, binding);
+                else if (local == PGX::DependencyProperty::UnsetValue()) element.ClearValue(property);
+                else element.SetValue(property, local);
+                local = nullptr;
+                binding = nullptr;
+            }
+            hidden = hide;
+        }
+    };
 
     struct Context final
     {
         std::unique_ptr<audio::IAudioDeviceManager> manager;
         std::unique_ptr<audio::IEndpointPolicyService> endpointPolicy;
-        PGX::FrameworkElement footer{nullptr};
         PGXC::ScrollViewer list{nullptr};
         PGX::FrameworkElement pageWindow{nullptr};
-        PGF::IInspectable savedContent{nullptr};
         PGXC::Button slotLeft{nullptr};
         PGXC::Button slotEdit{nullptr};
         PGXC::Button slotMid{nullptr};
         PGXC::Button slotRight{nullptr};
         PGXC::Button slotRecording{nullptr};
         PGXC::Grid footerRow{nullptr};
-        PGX::UIElement systemItem{nullptr};
         std::map<std::wstring, std::wstring> redirects;
         std::vector<std::shared_ptr<audio::detail::EndpointVolumeMonitor>> endpointMonitors;
         std::vector<std::shared_ptr<MeterUpdate>> appMeters;
@@ -226,18 +233,14 @@ namespace vmex::tap::page
         std::uint64_t pageLoadGeneration = 0;
         std::shared_ptr<PageData> data;
 
-        bool mounting = false;
-        bool mountDone = false;
-        bool mountGaveUp = false;
-        bool mountChainRunning = false;
-        int mountAttempts = 0;
-        unsigned long long layoutTicks = 0;
-        unsigned long long startedTick = 0;
-        std::wstring lastFooterState;
-
-        bool committed = false;
-        bool abandoned = false;
-        unsigned long long lastIdentifyTick = 0;
+        std::unique_ptr<audio::IAudioDeviceWatcher> watcher;
+        PGF::IInspectable savedContent{nullptr};
+        PGX::FrameworkElement systemItem{nullptr};
+        NativeVisibility itemVisibility;
+        winrt::event_token unloadToken{};
+        winrt::handle stopped;
+        HANDLE wait = nullptr;
+        std::function<void()> detach;
     };
 
     struct PageUpdate final
@@ -2155,13 +2158,6 @@ namespace vmex::tap::page
 
     inline PGXC::StackPanel BuildCustomPage(ContextPtr const& context);
 
-    inline void MountFooter(ContextPtr const& context, int attempt);
-
-    inline void Settle(ContextPtr const& context, int attempt);
-    inline void CommitTakeover(ContextPtr const& context);
-
-    inline void InstallFooterWatch(ContextPtr const& context);
-
     inline void RefreshFooter(ContextPtr const& context)
     {
         if (!context->active || !context->slotLeft) return;
@@ -2226,10 +2222,7 @@ namespace vmex::tap::page
             }
         }
         SetButtonLabel(context->slotEdit, context->editing ? L"page.footer.exitEditMode" : L"page.footer.editMode");
-        if (context->systemItem)
-        {
-            context->systemItem.Visibility(custom ? PGX::Visibility::Collapsed : PGX::Visibility::Visible);
-        }
+        if (context->systemItem) context->itemVisibility.SetHidden(context->systemItem, custom);
 
         context->slotLeft.Content(winrt::box_value(winrt::hstring(text::Embedded().Resolve(L"page.footer.clearRedirect"))));
         const auto settingsGlyph = Glyph(L"\xE713", 16);
@@ -2286,7 +2279,27 @@ namespace vmex::tap::page
     {
         if (!context->active) return;
         context->active = false;
-        context->abandoned = true;
+        if (context->wait)
+        {
+            UnregisterWaitEx(context->wait, INVALID_HANDLE_VALUE);
+            context->wait = nullptr;
+        }
+        context->stopped.close();
+        context->watcher.reset();
+        if (context->pageWindow) context->pageWindow.Unloaded(context->unloadToken);
+        if (context->list && (!context->list.Content() || context->list.Content() == context->customRoot))
+            context->list.Content(context->savedContent);
+        if (context->footerRow && context->systemItem)
+        {
+            context->itemVisibility.SetHidden(context->systemItem, false);
+            const auto panel = PGXM::VisualTreeHelper::GetParent(context->footerRow).try_as<PGXC::Panel>();
+            UINT32 index{};
+            if (panel && panel.Children().IndexOf(context->footerRow, index))
+            {
+                context->footerRow.Children().Clear();
+                panel.Children().SetAt(index, context->systemItem);
+            }
+        }
         ++context->pageLoadGeneration;
         context->pendingRecording.Reset();
         context->recordingTarget.reset();
@@ -2321,7 +2334,6 @@ namespace vmex::tap::page
         context->systemItem = nullptr;
         context->savedContent = nullptr;
         context->list = nullptr;
-        context->footer = nullptr;
         context->pageWindow = nullptr;
         Log(L"Sound panel unloaded; timers, audio handles and subscriptions released");
     }
@@ -2656,6 +2668,11 @@ namespace vmex::tap::page
             live->loadingPage = false;
             if (Settings().page != 0 || !IsInLiveTree(live->list)) co_return;
 
+            if (!ready && !live->customRoot)
+            {
+                MountPage(live, 2);
+                co_return;
+            }
             if (!ready || recordingMode != Settings().recordingMode || listenEndpoint != Settings().listenEndpoint ||
                 live->recordingChanging || live->pendingRenderSelection || live->pendingCaptureSelection ||
                 std::any_of(live->rows.begin(), live->rows.end(), [](const auto& row)
@@ -2677,9 +2694,14 @@ namespace vmex::tap::page
             Log(L"Sound panel did not apply its background snapshot");
             try
             {
-                if (dispatcher && dispatcher.HasThreadAccess())
-                    if (const auto live = weak.lock(); live && generation == live->pageLoadGeneration)
+                if (dispatcher) dispatcher.RunAsync(ui::CoreDispatcherPriority::Normal, [weak, generation]
+                {
+                    if (const auto live = weak.lock(); live && live->active && generation == live->pageLoadGeneration)
+                    {
                         live->loadingPage = false;
+                        if (!live->customRoot) MountPage(live, 2);
+                    }
+                });
             }
             catch (...) {}
         }
@@ -2889,8 +2911,7 @@ namespace vmex::tap::page
 
     inline void EnsureDeviceWatcher(ContextPtr const& context)
     {
-        Settings().live = context;
-        if (Settings().watcher || !context->list) return;
+        if (context->watcher || !context->list) return;
 
         auto dispatcher = context->list.Dispatcher();
         if (!dispatcher) return;
@@ -2898,14 +2919,13 @@ namespace vmex::tap::page
         auto watcher = audio::CreateAudioDeviceWatcher();
         if (!watcher) return;
 
-        const Status started = watcher->Start([dispatcher](const audio::DeviceEvent& event)
+        const Status started = watcher->Start([dispatcher, weak = std::weak_ptr<Context>(context)](const audio::DeviceEvent& event)
         {
             try
             {
-                dispatcher.RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Low, [event]()
+                dispatcher.RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Low, [event, weak]()
                 {
-                    ContextPtr context = Settings().live.lock();
-                    if (context) RefreshEnvironment(context, event);
+                    if (auto live = weak.lock(); live && live->active) RefreshEnvironment(live, event);
                 });
             }
             catch (...) {}
@@ -2913,164 +2933,119 @@ namespace vmex::tap::page
 
         if (!started.IsOk()) return;
 
-        Settings().watcher = watcher.release();
+        context->watcher = std::move(watcher);
     }
 
-    inline PGX::FrameworkElement FindByNameDeep(PGX::DependencyObject const& node, wchar_t const* want, int depth)
+    template<typename Match>
+    PGX::FrameworkElement FindDescendant(PGX::DependencyObject const& node, int remaining, Match const& match)
     {
-        if (depth > 14) return nullptr;
-
-        UINT32 count = 0;
-        try { count = PGXM::VisualTreeHelper::GetChildrenCount(node); } catch (...) { return nullptr; }
-
-        for (UINT32 i = 0; i < count; ++i)
+        if (!node || remaining < 0) return nullptr;
+        const auto count = PGXM::VisualTreeHelper::GetChildrenCount(node);
+        for (int i = 0; i < count; ++i)
         {
-            PGX::DependencyObject child{nullptr};
-            try { child = PGXM::VisualTreeHelper::GetChild(node, i); } catch (...) { continue; }
-
-            if (auto element = child.try_as<PGX::FrameworkElement>())
-            {
-                try { if (::wcscmp(element.Name().c_str(), want) == 0) return element; } catch (...) {}
-            }
-            if (auto found = FindByNameDeep(child, want, depth + 1)) return found;
+            const auto child = PGXM::VisualTreeHelper::GetChild(node, i);
+            if (auto element = child.try_as<PGX::FrameworkElement>(); element && match(element)) return element;
+            if (auto found = FindDescendant(child, remaining - 1, match)) return found;
         }
         return nullptr;
     }
 
-    inline constexpr unsigned long long kEntryWindowMs = 5000;
-
-    inline void ExpectSoundPage()
+    inline PGX::FrameworkElement FindByName(PGX::DependencyObject const& node, std::wstring_view name)
     {
-        Settings().expectSoundPage = true;
-        Settings().expectTick = ::GetTickCount64();
-        Log(L"Sound page entry activated; awaiting content");
-    }
-
-    inline bool ConsumeSoundPageExpectation()
-    {
-        if (!Settings().expectSoundPage) return false;
-        Settings().expectSoundPage = false;
-
-        const unsigned long long age = ::GetTickCount64() - Settings().expectTick;
-        return age <= kEntryWindowMs;
-    }
-
-    inline PGX::FrameworkElement FindByMarker(PGX::DependencyObject const& node, wchar_t const* want, int depth)
-    {
-        if (!node || depth > 32) return nullptr;
-
-        UINT32 count = 0;
-        try { count = PGXM::VisualTreeHelper::GetChildrenCount(node); } catch (...) { return nullptr; }
-
-        for (UINT32 i = 0; i < count; ++i)
+        return FindDescendant(node, 14, [name](PGX::FrameworkElement const& element)
         {
-            PGX::DependencyObject child{nullptr};
-            try { child = PGXM::VisualTreeHelper::GetChild(node, i); } catch (...) { continue; }
+            return element.Name() == name;
+        });
+    }
 
-            if (auto element = child.try_as<PGX::FrameworkElement>())
+    inline bool IsAudioMarker(std::wstring_view value)
+    {
+        return value == L"OutputGroupTitle" || value == L"MixerGroupTitle" ||
+            value == L"SpatialGroupTitle" || value == L"ListWithOutputGroupTitle";
+    }
+
+    inline bool IsSoundPageContent(PGX::FrameworkElement const& list)
+    {
+        return FindDescendant(list, 32, [](PGX::FrameworkElement const& element)
+        {
+            return IsAudioMarker(element.Name()) || IsAudioMarker(PGXAU::AutomationProperties::GetAutomationId(element));
+        }) != nullptr;
+    }
+
+    inline std::optional<bool> VolumeShortcut(PGX::FrameworkElement const& header)
+    {
+        PGX::DependencyObject node = FindByName(header, L"PageHeaderContentControl");
+        for (int i = 0; node && i < 10; ++i)
+        {
+            const auto count = PGXM::VisualTreeHelper::GetChildrenCount(node);
+            if (count == 1)
             {
-                try { if (::wcscmp(element.Name().c_str(), want) == 0) return element; } catch (...) {}
-                try
-                {
-                    const auto id = PGXAU::AutomationProperties::GetAutomationId(element);
-                    if (!id.empty() && ::wcscmp(id.c_str(), want) == 0) return element;
-                }
-                catch (...) {}
+                node = PGXM::VisualTreeHelper::GetChild(node, 0);
+                continue;
             }
-            if (auto found = FindByMarker(child, want, depth + 1)) return found;
+            if (count != 3 || !node.try_as<PGXC::StackPanel>()) return std::nullopt;
+            const auto key = [&](int index) -> PGX::UIElement
+            {
+                auto border = PGXM::VisualTreeHelper::GetChild(node, index).try_as<PGXC::Border>();
+                return border ? border.Child() : nullptr;
+            };
+            auto logo = key(0).try_as<PGXC::FontIcon>();
+            auto ctrl = key(1).try_as<PGXC::TextBlock>();
+            auto letter = key(2).try_as<PGXC::TextBlock>();
+            if (!logo || !ctrl || !letter) return std::nullopt;
+            return ctrl.Text() == L"Ctrl" && letter.Text() == L"V";
         }
-        return nullptr;
+        return std::nullopt;
     }
 
-    inline std::wstring PageTitle(PGX::FrameworkElement const& pageWindow)
+    inline bool MountFooterRow(ContextPtr const& context, PGX::FrameworkElement const& footer)
     {
-        PGX::FrameworkElement header = FindByNameDeep(pageWindow, L"PageHeader", 0);
-        if (!header) return {};
-
-        PGXC::TextBlock title = FindByMarker(header, L"PageTitleText", 0).try_as<PGXC::TextBlock>();
-        if (!title) title = FindByMarker(header, L"PageTitle", 0).try_as<PGXC::TextBlock>();
-        if (!title) return {};
-
-        try { return std::wstring(title.Text()); } catch (...) { return {}; }
-    }
-
-    inline bool IsSoundPageContent(PGX::FrameworkElement const& pageWindow)
-    {
-        for (auto const* marker : {L"OutputGroupTitle", L"MixerGroupTitle", L"SpatialGroupTitle",
-                                   L"ListWithOutputGroupTitle"})
+        auto model = FindDescendant(footer, 20, [](PGX::FrameworkElement const& element)
         {
-            if (FindByMarker(pageWindow, marker, 0)) return true;
+            return element.try_as<PGXC::Button>() != nullptr;
+        });
+        if (!model) model = FindDescendant(footer, 20, [](PGX::FrameworkElement const& element)
+        {
+            return element.try_as<PGXC::HyperlinkButton>() != nullptr;
+        });
+        PGX::DependencyObject container = model;
+        for (int i = 0; container && i < 12; ++i)
+        {
+            const auto parent = PGXM::VisualTreeHelper::GetParent(container);
+            const auto panel = parent.try_as<PGXC::Panel>();
+            if (!panel)
+            {
+                container = parent;
+                continue;
+            }
+            const auto item = container.try_as<PGX::FrameworkElement>();
+            UINT32 index{};
+            if (!item || !panel.Children().IndexOf(item, index)) return false;
+
+            PGXC::Grid row;
+            if (const auto height = panel.ActualHeight(); height > 0) row.MinHeight(height);
+            const auto itemHeight = model.Height();
+            for (const auto& button : { context->slotLeft, context->slotEdit, context->slotMid,
+                                        context->slotRecording, context->slotRight })
+            {
+                if (itemHeight > 0) button.Height(itemHeight);
+                button.VerticalAlignment(PGX::VerticalAlignment::Center);
+                button.HorizontalAlignment(PGX::HorizontalAlignment::Stretch);
+                button.Margin(PGX::ThicknessHelper::FromUniformLength(0));
+                row.Children().Append(button);
+            }
+            panel.Children().SetAt(index, row);
+            context->systemItem = item;
+            context->footerRow = row;
+            row.Children().InsertAt(0, item);
+            return true;
         }
         return false;
     }
 
-    inline bool TakeOver(PGX::FrameworkElement const& footer)
+    inline void CommitTakeover(ContextPtr const& context, PGX::FrameworkElement const& footer)
     {
-        PGX::FrameworkElement pageWindow{nullptr};
-        {
-            PGX::DependencyObject current = footer;
-            for (int i = 0; i < 14 && current; ++i)
-            {
-                PGX::DependencyObject parent{nullptr};
-                try { parent = PGXM::VisualTreeHelper::GetParent(current); } catch (...) { break; }
-                if (!parent) break;
-                if (auto element = parent.try_as<PGX::FrameworkElement>())
-                {
-                    try { if (element.Name() == L"PageWindow") { pageWindow = element; break; } } catch (...) {}
-                }
-                current = parent;
-            }
-        }
-
-        if (!pageWindow)
-        {
-            Log(L"PageWindow missing; takeover deferred");
-            return false;
-        }
-
-        PGX::FrameworkElement listElement = FindByNameDeep(pageWindow, L"ListContent", 0);
-        PGXC::ScrollViewer scroller = listElement ? listElement.try_as<PGXC::ScrollViewer>() : nullptr;
-        if (!scroller)
-        {
-            Log(L"List content missing; takeover deferred");
-            return false;
-        }
-
-        auto context = std::make_shared<Context>();
-        context->manager = audio::CreateAudioDeviceManager();
-        context->endpointPolicy = audio::CreateEndpointPolicyService();
-        context->footer = footer;
-        context->pageWindow = pageWindow;
-        context->list = scroller;
-        context->data = std::make_shared<PageData>();
-        context->startedTick = ::GetTickCount64();
-        const std::weak_ptr<Context> weak = context;
-        context->pageWindow.Unloaded([weak](auto const&, auto const&)
-        {
-            if (const auto live = weak.lock()) StopPageWork(live);
-        });
-
-        InstallFooterWatch(context);
-
-        if (ConsumeSoundPageExpectation())
-        {
-            CommitTakeover(context);
-            return true;
-        }
-
-        Log(L"Waiting for sound page content");
-        Settle(context, 0);
-        return true;
-    }
-
-    inline void CommitTakeover(ContextPtr const& context)
-    {
-        if (!context->active || context->committed) return;
-        context->committed = true;
-
         Settings().showDriverName = settings::ReadBool(settings::kShowDriverName, true);
-
-        try { context->savedContent = context->list.Content(); } catch (...) {}
 
         context->recordingAvailable = Settings().recordingAvailable;
         recording::PanelState panel;
@@ -3083,164 +3058,133 @@ namespace vmex::tap::page
 
         InstallFooter(context);
         MountPage(context, 0);
-
-        MountFooter(context, 0);
-        Log(L"Sound page takeover originalContent={0}", { context->savedContent ? L"saved" : L"empty" });
+        if (MountFooterRow(context, footer)) RefreshFooter(context);
+        else
+        {
+            Log(L"Sound footer unavailable");
+            StopPageWork(context);
+        }
     }
 
-    inline void Settle(ContextPtr const& context, int attempt)
+    inline winrt::handle StopSignal()
     {
-        if (!context->active || context->abandoned) return;
+        return winrt::handle(OpenEventW(SYNCHRONIZE, FALSE,
+            inject::TapStopEventName(platform::GetCurrentSessionId()).c_str()));
+    }
 
-        if (context->committed)
+    inline bool Monitoring()
+    {
+        const auto stop = StopSignal();
+        return stop && WaitForSingleObject(stop.get(), 0) == WAIT_TIMEOUT;
+    }
+
+    inline void AttachSoundPage(PGX::FrameworkElement const& page, PGX::FrameworkElement const& source)
+    {
+        if (!page.IsLoaded() || !IsInLiveTree(page)) return;
+        const auto previous = Settings().live.lock();
+        if (previous && previous->active && previous->pageWindow == page) return;
+        auto stopped = StopSignal();
+        if (!stopped || WaitForSingleObject(stopped.get(), 0) != WAIT_TIMEOUT) return;
+        const auto root = FindByName(page, L"FullScreenPageRoot").try_as<PGXC::Grid>();
+        if (!root) return;
+        PGX::FrameworkElement header{nullptr}, content{nullptr};
+        for (auto child : root.Children())
         {
-            MountFooter(context, attempt);
-            return;
+            auto element = child.try_as<PGX::FrameworkElement>();
+            if (!element) continue;
+            if (element.Name() == L"PageHeader") header = element;
+            if (element.Name() == L"PageContent") content = element;
         }
-
-        constexpr unsigned long long kIdentifyIntervalMs = 25;
-        const unsigned long long now = ::GetTickCount64();
-        if (now - context->lastIdentifyTick >= kIdentifyIntervalMs)
+        const auto shortcut = header ? VolumeShortcut(header) : std::nullopt;
+        if (shortcut && !*shortcut) return;
+        if (!content || PGXM::VisualTreeHelper::GetChildrenCount(content) != 1) return;
+        auto grid = PGXM::VisualTreeHelper::GetChild(content, 0).try_as<PGXC::Grid>();
+        if (!grid || PGXM::VisualTreeHelper::GetParent(source) != grid) return;
+        PGXC::ScrollViewer list{nullptr};
+        for (auto child : grid.Children())
         {
-            context->lastIdentifyTick = now;
-            if (IsSoundPageContent(context->pageWindow))
+            auto viewer = child.try_as<PGXC::ScrollViewer>();
+            if (viewer && viewer.Name() == L"ListContent") { list = viewer; break; }
+        }
+        if (!list) return;
+        if (!shortcut && !IsSoundPageContent(list)) return;
+        if (previous && previous->active) StopPageWork(previous);
+        auto context = std::make_shared<Context>();
+        context->manager = audio::CreateAudioDeviceManager();
+        context->endpointPolicy = audio::CreateEndpointPolicyService();
+        context->data = std::make_shared<PageData>();
+        context->pageWindow = page;
+        context->list = list;
+        context->savedContent = list.Content();
+        context->stopped = std::move(stopped);
+        const std::weak_ptr<Context> weak = context;
+        context->detach = [dispatcher = page.Dispatcher(), weak]
+        {
+            dispatcher.RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [weak]
             {
-                Log(L"Sound page content detected");
-                CommitTakeover(context);
-                return;
-            }
-        }
-
-        constexpr unsigned long long kIdentifyBudgetMs = 3000;
-        const unsigned long long elapsed = now - context->startedTick;
-        if (elapsed > kIdentifyBudgetMs)
-        {
-            context->abandoned = true;
-            const std::wstring title = PageTitle(context->pageWindow);
-            Log(L"Unrelated page skipped title={0} elapsed={1}ms", { title, std::to_wstring(elapsed) });
-            PGX::FrameworkElement list = FindByNameDeep(context->pageWindow, L"ListContent", 0);
-            TapPageDumpTree(list ? list : context->pageWindow, 6);
-            return;
-        }
-
-        auto dispatcher = context->footer.Dispatcher();
-        if (!dispatcher) return;
-
-        ContextPtr retry = context;
+                if (auto live = weak.lock()) StopPageWork(live);
+            });
+        };
+        if (!RegisterWaitForSingleObject(&context->wait, context->stopped.get(), [](void* value, BOOLEAN) noexcept
+            {
+                try { static_cast<Context*>(value)->detach(); }
+                catch (...) { Log(L"Sound page dispatcher unavailable during detach"); }
+            }, context.get(), INFINITE, WT_EXECUTEONLYONCE)) return;
         try
         {
-            dispatcher.RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Low,
-                                [retry]() { Settle(retry, 0); });
-        }
-        catch (...) {}
-    }
-
-
-    inline bool TryMountNow(ContextPtr const& context)
-    {
-        if (!context->active) return false;
-        if (context->mountDone) return true;
-        if (context->mounting) return false;
-
-        context->mounting = true;
-        const FooterMount mount = TapPageMountFooterRow(
-            context->footer, { context->slotLeft, context->slotEdit, context->slotMid, context->slotRecording, context->slotRight });
-        context->mounting = false;
-
-        if (mount.ok)
-        {
-            context->systemItem = mount.systemItem;
-            context->footerRow = mount.row;
-            context->mountDone = true;
-            RefreshFooter(context);
-            Log(L"Footer mounted elapsed={0}ms", { std::to_wstring(::GetTickCount64() - context->startedTick) });
-            return true;
-        }
-
-        const std::wstring state = TapPageDescribeNode(context->footer);
-        if (state != context->lastFooterState)
-        {
-            Log(L"Footer mount failed attempt={0} elapsed={1}ms detail={2} node={3}", { std::to_wstring(context->mountAttempts),
-                                                    std::to_wstring(::GetTickCount64() - context->startedTick),
-                                                    strings::ToWide(mount.reason), state });
-            context->lastFooterState = state;
-        }
-        context->mountAttempts += 1;
-        return false;
-    }
-
-    inline void MountFooter(ContextPtr const& context, int attempt)
-    {
-        if (!context->active || !context->footer) return;
-        if (TryMountNow(context)) return;
-
-        constexpr unsigned long long kBudgetMs = 6000;
-        const unsigned long long elapsed = ::GetTickCount64() - context->startedTick;
-        if (elapsed > kBudgetMs)
-        {
-            if (!context->mountGaveUp)
+            context->unloadToken = page.Unloaded([weak](auto const&, auto const&)
             {
-                context->mountGaveUp = true;
-                Log(L"Footer mounting deferred to event hook elapsed={0}ms attempts={1}",
-                       { std::to_wstring(elapsed), std::to_wstring(context->mountAttempts) });
-                TapPageDumpTree(context->footer, 14);
-            }
-            return;
-        }
-
-        auto dispatcher = context->footer.Dispatcher();
-        if (!dispatcher)
-        {
-            Log(L"Footer dispatcher missing; mounting skipped");
-            return;
-        }
-
-        if (context->mountChainRunning) return;
-        context->mountChainRunning = true;
-
-        ContextPtr retryContext = context;
-        try
-        {
-            dispatcher.RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Low,
-                                [retryContext, attempt]()
-                                {
-                                    retryContext->mountChainRunning = false;
-                                    MountFooter(retryContext, attempt + 1);
-                                });
+                if (auto live = weak.lock()) StopPageWork(live);
+            });
+            Settings().live = context;
+            CommitTakeover(context, source);
+            if (!context->active) return;
+            Log(L"Sound page takeover shortcut={0}", { shortcut.value_or(false) ? L"yes" : L"fallback" });
         }
         catch (...)
         {
-            context->mountChainRunning = false;
-            Log(L"Footer retry dispatch failed");
+            StopPageWork(context);
+            throw;
         }
     }
 
-    inline void InstallFooterWatch(ContextPtr const& context)
+    inline void OnFooterReady(PGX::FrameworkElement const& footer) noexcept
     {
-        std::weak_ptr<Context> weak = context;
-
-        context->footer.SizeChanged([weak](PGF::IInspectable const&, PGX::SizeChangedEventArgs const& args)
+        try
         {
-            if (auto live = weak.lock())
+            PGX::DependencyObject node = footer;
+            for (int depth = 0; node && depth < 14; ++depth)
             {
-                Log(L"Footer size changed width={0} height={1}", { strings::FromDouble(args.NewSize().Width, 0),
-                                                        strings::FromDouble(args.NewSize().Height, 0) });
-                Settle(live, 0);
-            }
-        });
-
-        context->footer.LayoutUpdated([weak](PGF::IInspectable const&, PGF::IInspectable const&)
-        {
-            if (auto live = weak.lock())
-            {
-                if (live->mountDone) return;
-                live->layoutTicks += 1;
-                if (live->layoutTicks == 1)
+                const auto page = node.try_as<PGX::FrameworkElement>();
+                if (page && page.Name() == L"PageWindow")
                 {
-                    Log(L"Footer first layout completed");
+                    AttachSoundPage(page, footer);
+                    return;
                 }
-                Settle(live, 0);
+                node = PGXM::VisualTreeHelper::GetParent(node);
             }
+        }
+        catch (...) { Log(L"Sound page takeover unavailable"); }
+    }
+
+    inline void Observe(PGX::FrameworkElement const& element)
+    {
+        if (element.Name() != L"Footer") return;
+        thread_local winrt::weak_ref<PGX::FrameworkElement> lastFooter;
+        if (lastFooter.get() == element) return;
+        lastFooter = winrt::make_weak(element);
+        if (element.ActualWidth() > 0 && element.ActualHeight() > 0)
+        {
+            OnFooterReady(element);
+            return;
+        }
+        auto token = std::make_shared<winrt::event_token>();
+        *token = element.SizeChanged([token](PGF::IInspectable const& sender, PGX::SizeChangedEventArgs const& args)
+        {
+            if (args.NewSize().Width <= 0 || args.NewSize().Height <= 0) return;
+            auto footer = sender.as<PGX::FrameworkElement>();
+            footer.SizeChanged(*token);
+            OnFooterReady(footer);
         });
     }
 
